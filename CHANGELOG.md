@@ -15,6 +15,7 @@ Notable user-facing, compatibility, security, performance, and operational chang
 
 ### Security
 
+- Updated `go.opentelemetry.io/otel` (`otel`, `otel/metric`, `otel/sdk`, `otel/trace`) from `v1.45.0` to `v1.47.0` to fix `GO-2026-6974` and `GO-2026-6975`, and updated `github.com/gorilla/websocket` from `v1.5.3` to `v1.5.4-0.20240701034025-d67f41855da4` to fix `GO-2026-6278`.
 - Updated Xray-core to `v1.260327.1-0.20261031132019-a4a3dff5b20c` (upstream `v26.10.31`), including its default TCP listener MPTCP disablement as a mitigation for the upstream-reported Linux IPv4 MPTCP vulnerability. Explicit upstream `tcpMptcp` opt-in remains supported; this mitigation does not replace kernel security updates or change the dedicated AnyTLS, TUIC, or Hysteria2 runtimes.
 
 ### Upgrade notes
