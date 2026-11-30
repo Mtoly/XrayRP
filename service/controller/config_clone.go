@@ -22,6 +22,7 @@ func (config *Config) Clone() *Config {
 	cloned.REALITYConfigs = cloneLocalREALITYConfig(config.REALITYConfigs)
 	cloned.WebSocketConfig = cloneWebSocketConfig(config.WebSocketConfig)
 	cloned.TrustedXForwardedFor = cloneSlice(config.TrustedXForwardedFor)
+	cloned.FreedomAllowIPs = cloneSlice(config.FreedomAllowIPs)
 	return &cloned
 }
 

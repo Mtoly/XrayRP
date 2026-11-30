@@ -6,8 +6,12 @@ import (
 )
 
 type Config struct {
-	ListenIP                  string                           `mapstructure:"ListenIP"`
-	SendIP                    string                           `mapstructure:"SendIP"`
+	ListenIP string `mapstructure:"ListenIP"`
+	SendIP   string `mapstructure:"SendIP"`
+	// FreedomAllowIPs lists destination CIDRs that managed
+	// freedom outbounds may dial despite core's default
+	// final-rule blocking.
+	FreedomAllowIPs           []string                         `mapstructure:"FreedomAllowIPs"`
 	UpdatePeriodic            int                              `mapstructure:"UpdatePeriodic"`
 	CertConfig                *mylego.CertConfig               `mapstructure:"CertConfig"`
 	EnableDNS                 bool                             `mapstructure:"EnableDNS"`

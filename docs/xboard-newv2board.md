@@ -334,6 +334,29 @@ Managed-node handoff also fails closed when the target handler is missing, has a
 
 Custom `OutboundConfigPath` files are validated by the pinned Xray-core. Starting with upstream `v26.10.31`, the unencrypted VLESS/Trojan exception for IP destinations is limited to private, loopback, and link-local unicast addresses. Shared (`100.64.0.0/10`), benchmark (`198.18.0.0/15`), and documentation ranges are no longer exempt: use TLS or supported VLESS encryption. The upstream private-domain exception remains. An invalid custom outbound prevents startup; XrayRP does not bypass that validation. Managed `freedom` outbounds are unaffected.
 
+### Managed `freedom` final-rule exceptions (`FreedomAllowIPs`)
+
+Xray-core applies a default `finalRules` policy on `freedom` outbounds for VLESS, VMess, Trojan, Shadowsocks, Hysteria, and WireGuard inbounds that blocks private and special-purpose destination ranges, including `198.18.0.0/15`, `64:ff9b::/96`, and `64:ff9b:1::/48`. In fake-IP or NAT64 environments where destination addresses in those ranges reach the managed `freedom` dial path, nodes can appear online while connections time out.
+
+Not every fake-IP deployment requires this setting: configure exceptions only when destination addresses actually reaching the `freedom` dial path are blocked by core's default final rule.
+
+Use `ControllerConfig.FreedomAllowIPs` to allow specific destination CIDRs on XrayRP's managed `freedom` outbounds:
+
+```yaml
+ControllerConfig:
+  FreedomAllowIPs:
+    - "198.18.0.0/15"
+    - "64:ff9b:1:e912::/64"
+```
+
+- **Placement and scope**: Set under `Nodes[].ControllerConfig` for individual static nodes, or under `MachineConfig.ControllerConfig` in machine mode to apply to every discovered Xray node on that machine.
+- **Default behavior**: Defaults to `[]`. When omitted or empty, XrayRP emits no custom `finalRules` and leaves Xray-core's default security policy unchanged.
+- **Strict CIDR input**: Only valid IPv4 and IPv6 CIDRs are accepted. Bare IP addresses without a prefix length, negation (`!`), `geoip:`, `ext:`, and `ext-ip:` rules are rejected at outbound build time and fail node startup or reload.
+- **Minimal scope**: List only the exact prefixes required by your deployment. Do not configure broad catch-all ranges such as `0.0.0.0/0` or `::/0`.
+- **Multi-IP DNS semantics**: When a domain resolves to multiple addresses, Xray-core's existing per-IP final-rule evaluation remains unchanged; matching one allowed CIDR does not unconditionally bypass blocking if another resolved address hits a block rule.
+- **Non-goals and runtime limits**: `FreedomAllowIPs` does not create fake-IP mappings, perform NAT64 translation, or configure host routing. It applies only to XrayRP-managed Xray `freedom` outbounds and does not apply to standalone AnyTLS, TUIC, or Hysteria2 runtimes.
+- **Prefer managed `FreedomAllowIPs` over `OutboundConfigPath`**: Configuring `FreedomAllowIPs` keeps traffic on XrayRP's managed `freedom` outbound wrapped by `dataPathWrapper` (preserving speed limits, device admission, audit rules, and traffic accounting). Registering an extra `freedom` outbound through `OutboundConfigPath` is discouraged for this use case because custom outbounds loaded at core initialization can alter default handler selection and bypass managed data-path enforcement.
+
 ## VLESS, Trojan, REALITY, and XHTTP
 
 The Xboard adapter supports VLESS TLS/REALITY, Trojan TLS, and the tested XHTTP/splithttp fields, including mode, raw `extra`, padding/placement options, uplink chunk size, and header toggles.
