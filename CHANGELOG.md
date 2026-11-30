@@ -2,11 +2,64 @@
 
 Notable user-facing, compatibility, security, performance, and operational changes are recorded here. Dates use `YYYY-MM-DD`. Internal test-only changes are included only when they alter the project's quality or release contract.
 
-## Unreleased
+## 0.9.16 - 2026-11-30
 
 ### Added
 
 - Added optional `ControllerConfig.FreedomAllowIPs` to allow explicitly configured IPv4/IPv6 destination CIDRs on managed `freedom` outbounds despite Xray-core's default special-purpose IP `finalRules` blocking (such as fake-IP or NAT64 prefixes). Defaults to an empty list with no behavior change, strictly validates CIDR inputs, keeps traffic on the managed `dataPathWrapper` path, and applies to Xray nodes in both static and machine modes (not AnyTLS, TUIC, or Hysteria2). See [Xboard compatibility](docs/xboard-newv2board.md#route-and-outbound-compatibility).
+
+### Security
+
+- Updated `go.opentelemetry.io/otel` (`otel`, `otel/metric`, `otel/sdk`, `otel/trace`) from `v1.45.0` to `v1.47.0` to fix `GO-2026-6974` and `GO-2026-6975`, and updated `github.com/gorilla/websocket` from `v1.5.3` to `v1.5.4-0.20240701034025-d67f41855da4` to fix `GO-2026-6278`.
+
+## 0.9.15 - 2026-11-24
+
+### Fixed
+
+- Changing a node's listening port no longer drops the default outbound, so clients can open new connections on the updated port without restarting XrayRP.
+- When several nodes share a core, removing the node that owns the default outbound no longer leaves the remaining nodes without an outbound.
+- In machine-node mode with a connected WebSocket, XrayRP acknowledges membership updates so XBoard marks newly bound nodes online, and later configuration changes can reach the node by push instead of waiting for the next periodic pull.
+
+### Changed
+
+- Updated the Go toolchain and the digest-pinned Docker builder to Go 1.27.4.
+
+### Upgrade notes
+
+- No XBoard update or YAML change is required. When WebSocket is unavailable, the existing discovery and configuration polling intervals still apply. Port changes are not interruption-free: clients may need to retry a connection during the switch.
+
+## 0.9.14 - 2026-11-07
+
+### Changed
+
+- Panel user sync now updates only added, removed, or changed users in the limiter instead of rebuilding all per-user state. Unchanged users keep their rate-limit buckets and online IPs; authoritative snapshots such as a node configuration change or the first sync still rebuild fully.
+
+### Fixed
+
+- In local (non-Redis) mode, closing one Hysteria2 connection no longer removes its source IP from online tracking while another connection of the same user from the same IP is still open. Local sessions also appear in live online-IP reports.
+
+### Upgrade notes
+
+- In Hysteria2 local mode, a source IP stays counted while any same-IP connection from that user remains open, matching the existing global (Redis) mode behavior. No YAML, panel API, or dependency change is required.
+
+## 0.9.13 - 2026-11-07
+
+### Security
+
+- Updated `klauspost/compress` from `v1.20.0` to `v1.20.3` and `andybalholm/brotli` from `v1.2.3` to `v1.2.8`, resolving `GO-2026-6865` and `GO-2026-6888`.
+
+### Fixed
+
+- In local (non-Redis) mode, each Hysteria2 connection now gets its own opaque session ID instead of sharing the credential string as the connection ID. Auditing one connection no longer disconnects a different device of the same user, and a failed-dial audit mark no longer blocks the next connection.
+
+### Upgrade notes
+
+- Hysteria2 only. Local device-limit and online-IP tracking behavior are unchanged, no YAML configuration change is required, and AnyTLS, TUIC, and global (Redis) admission are unchanged.
+
+## 0.9.12 - 2026-11-01
+
+### Added
+
 - Added HTTP panel device-count admission for ordinary Xray nodes using the NewV2board/Xboard alive-list API. Integer device counts can now enforce a conservative cross-node quota based on the latest successfully paired panel count plus locally admitted IPs not covered by that report, while legacy IP arrays remain supported. Fresh WebSocket and Redis admission retain precedence. This path is not atomic distributed admission and does not extend to AnyTLS, TUIC, or Hysteria2. See [Xboard compatibility](docs/xboard-newv2board.md#http-panel-device-count-admission).
 
 ### Fixed
@@ -16,7 +69,6 @@ Notable user-facing, compatibility, security, performance, and operational chang
 
 ### Security
 
-- Updated `go.opentelemetry.io/otel` (`otel`, `otel/metric`, `otel/sdk`, `otel/trace`) from `v1.45.0` to `v1.47.0` to fix `GO-2026-6974` and `GO-2026-6975`, and updated `github.com/gorilla/websocket` from `v1.5.3` to `v1.5.4-0.20240701034025-d67f41855da4` to fix `GO-2026-6278`.
 - Updated Xray-core to `v1.260327.1-0.20261031132019-a4a3dff5b20c` (upstream `v26.10.31`), including its default TCP listener MPTCP disablement as a mitigation for the upstream-reported Linux IPv4 MPTCP vulnerability. Explicit upstream `tcpMptcp` opt-in remains supported; this mitigation does not replace kernel security updates or change the dedicated AnyTLS, TUIC, or Hysteria2 runtimes.
 
 ### Upgrade notes
