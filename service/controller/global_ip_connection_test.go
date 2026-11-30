@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,9 +29,9 @@ import (
 // TestRedisIntegrationXrayVLESSGlobalAdmissionAcrossRealNodes drives the real
 // Xray data path: a plain VLESS client connection enters a managed inbound,
 // the core dispatcher selects the managed dataPathWrapper, the wrapper calls
-// limiter.AdmitContext, and a freedom outbound connects to a local TCP echo.
-// Two controllers (two node tags) share one panel UID and one Redis namespace,
-// so the quota is enforced across node tags inside one process.
+// limiter.AdmitContext, and the managed freedom outbound connects to a local
+// TCP echo. Two controllers (two node tags) share one panel UID and one Redis
+// namespace, so the quota is enforced across node tags inside one process.
 //
 // Requirements for running it:
 //
@@ -42,7 +43,8 @@ import (
 func TestRedisIntegrationXrayVLESSGlobalAdmissionAcrossRealNodes(t *testing.T) {
 	redisAddr := requireXrayGlobalRedisIntegration(t)
 	requireLoopbackSourceBinding(t, "127.0.0.2", "127.0.0.3", "127.0.0.4")
-	echoAddr := startVLESSGlobalEchoServer(t)
+	echoServer := startVLESSGlobalEchoServerOn(t, "127.0.0.1")
+	echoAddr := echoServer.addr()
 
 	namespace := fmt.Sprintf("xray-controller-vless-global-%d", time.Now().UnixNano())
 	const (
@@ -57,20 +59,6 @@ func TestRedisIntegrationXrayVLESSGlobalAdmissionAcrossRealNodes(t *testing.T) {
 		DeviceLimit: deviceLimit,
 	}}
 	server := newRealControllerCore(t)
-	// Xray-core blackholes private destinations for VLESS inbounds by default.
-	// The destination here is a loopback echo, so route the node through a
-	// test-only freedom outbound that explicitly allows loopback. Admission is
-	// still enforced by the real dataPathWrapper before this outbound runs.
-	//
-	// The outbound is registered after the controllers start on purpose: the
-	// outbound manager treats the first registered handler as the default, and
-	// the default must be a managed data path wrapper so the wrapper's admission
-	// runs before any test outbound. Registering it first would silently route
-	// every connection around the wrapper.
-	const echoOutboundTag = "test-echo-allow"
-	routePolicy := &api.PanelRoutePolicy{
-		Outbound: api.OutboundFilterPolicy{Candidates: []string{echoOutboundTag}},
-	}
 	portA := reserveLoopbackPort(t)
 	portB := reserveLoopbackPort(t)
 	for portB == portA {
@@ -79,10 +67,15 @@ func TestRedisIntegrationXrayVLESSGlobalAdmissionAcrossRealNodes(t *testing.T) {
 	addressA := net.JoinHostPort("127.0.0.1", strconv.Itoa(portA))
 	addressB := net.JoinHostPort("127.0.0.1", strconv.Itoa(portB))
 
+	// Xray-core blackholes private destinations for VLESS inbounds by default.
+	// Allow loopback on the managed freedom outbound so traffic stays on the
+	// real dataPathWrapper and managed outbound path without registering any
+	// custom test outbound.
 	newControllerConfig := func() *controller.Config {
 		return &controller.Config{
 			ListenIP:        "127.0.0.1",
 			SendIP:          "127.0.0.1",
+			FreedomAllowIPs: []string{"127.0.0.0/8"},
 			UpdatePeriodic:  3600,
 			DisableGetRule:  true,
 			DisableSniffing: true,
@@ -109,7 +102,6 @@ func TestRedisIntegrationXrayVLESSGlobalAdmissionAcrossRealNodes(t *testing.T) {
 			Port:              uint32(portA),
 			TransportProtocol: "tcp",
 			EnableVless:       true,
-			RoutePolicy:       routePolicy,
 		},
 		users: users,
 	}
@@ -120,7 +112,6 @@ func TestRedisIntegrationXrayVLESSGlobalAdmissionAcrossRealNodes(t *testing.T) {
 			Port:              uint32(portB),
 			TransportProtocol: "tcp",
 			EnableVless:       true,
-			RoutePolicy:       routePolicy,
 		},
 		users: users,
 	}
@@ -142,7 +133,6 @@ func TestRedisIntegrationXrayVLESSGlobalAdmissionAcrossRealNodes(t *testing.T) {
 			t.Errorf("node B close: %v", err)
 		}
 	})
-	addVLESSGlobalEchoOutbound(t, server, echoOutboundTag)
 
 	var held []net.Conn
 	closeHeld := func() {
@@ -205,6 +195,128 @@ func TestRedisIntegrationXrayVLESSGlobalAdmissionAcrossRealNodes(t *testing.T) {
 	}
 }
 
+// TestXrayVLESSManagedFreedomAllowIPsEnforcement verifies through a real
+// Xray-core instance that:
+//   - empty FreedomAllowIPs preserves core's default private/special-IP blocking,
+//   - explicitly allowed CIDRs can dial through the managed freedom outbound,
+//   - unallowed special-purpose addresses remain blocked by core's default rule,
+//   - invalid FreedomAllowIPs fails node startup rather than degrading to allow.
+func TestXrayVLESSManagedFreedomAllowIPsEnforcement(t *testing.T) {
+	const userID = "1b4e28ba-2fa1-11d2-883f-0016d3cca427"
+	users := []api.UserInfo{{
+		UID:   42,
+		Email: "freedom-allow@example.test",
+		UUID:  userID,
+	}}
+
+	startNode := func(t *testing.T, nodeID int, allowIPs []string) string {
+		t.Helper()
+		server := newRealControllerCore(t)
+		port := reserveLoopbackPort(t)
+		client := &vlessGlobalPanelClient{
+			node: api.NodeInfo{
+				NodeType:          "Vless",
+				NodeID:            nodeID,
+				Port:              uint32(port),
+				TransportProtocol: "tcp",
+				EnableVless:       true,
+			},
+			users: users,
+		}
+		cfg := &controller.Config{
+			ListenIP:        "127.0.0.1",
+			SendIP:          "127.0.0.1",
+			FreedomAllowIPs: allowIPs,
+			UpdatePeriodic:  3600,
+			DisableGetRule:  true,
+			DisableSniffing: true,
+			GlobalPanelType: "V2board",
+		}
+		node := controller.New(server, client, cfg, "V2board")
+		if err := node.Start(); err != nil {
+			t.Fatalf("node %d start: %v", nodeID, err)
+		}
+		t.Cleanup(func() {
+			if err := node.Close(); err != nil {
+				t.Errorf("node %d close: %v", nodeID, err)
+			}
+		})
+		return net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+	}
+
+	t.Run("empty_config_preserves_default_blocking", func(t *testing.T) {
+		echo := startVLESSGlobalEchoServerOn(t, "127.0.0.1")
+		nodeAddr := startNode(t, 911, nil)
+
+		conn, err := dialVLESSGlobalEchoWithTimeout("127.0.0.1", nodeAddr, echo.addr(), userID, 600*time.Millisecond)
+		if err == nil {
+			_ = conn.Close()
+			t.Fatal("expected loopback destination to be blocked when FreedomAllowIPs is empty")
+		}
+		if got := echo.accepted.Load(); got != 0 {
+			t.Fatalf("echo server accepted %d connections, want 0 when blocked by default final rule", got)
+		}
+	})
+
+	t.Run("explicit_allow_permits_matching_and_blocks_unmatched_special_ips", func(t *testing.T) {
+		requireLoopbackSourceBinding(t, "127.0.0.2")
+		allowedEcho := startVLESSGlobalEchoServerOn(t, "127.0.0.1")
+		blockedEcho := startVLESSGlobalEchoServerOn(t, "127.0.0.2")
+		nodeAddr := startNode(t, 912, []string{"127.0.0.1/32"})
+
+		conn, err := dialVLESSGlobalEcho("127.0.0.1", nodeAddr, allowedEcho.addr(), userID)
+		if err != nil {
+			t.Fatalf("explicitly allowed destination failed: %v", err)
+		}
+		_ = conn.Close()
+		if got := allowedEcho.accepted.Load(); got == 0 {
+			t.Fatal("expected allowed echo server to receive at least one connection")
+		}
+
+		blockedConn, err := dialVLESSGlobalEchoWithTimeout("127.0.0.1", nodeAddr, blockedEcho.addr(), userID, 600*time.Millisecond)
+		if err == nil {
+			_ = blockedConn.Close()
+			t.Fatal("expected unallowed special-purpose destination 127.0.0.2 to remain blocked")
+		}
+		if got := blockedEcho.accepted.Load(); got != 0 {
+			t.Fatalf("blocked echo server accepted %d connections, want 0", got)
+		}
+	})
+
+	t.Run("invalid_cidr_fails_node_start", func(t *testing.T) {
+		server := newRealControllerCore(t)
+		port := reserveLoopbackPort(t)
+		client := &vlessGlobalPanelClient{
+			node: api.NodeInfo{
+				NodeType:          "Vless",
+				NodeID:            913,
+				Port:              uint32(port),
+				TransportProtocol: "tcp",
+				EnableVless:       true,
+			},
+			users: users,
+		}
+		cfg := &controller.Config{
+			ListenIP:        "127.0.0.1",
+			SendIP:          "127.0.0.1",
+			FreedomAllowIPs: []string{"geoip:private"},
+			UpdatePeriodic:  3600,
+			DisableGetRule:  true,
+			DisableSniffing: true,
+			GlobalPanelType: "V2board",
+		}
+		node := controller.New(server, client, cfg, "V2board")
+		err := node.Start()
+		if err == nil {
+			_ = node.Close()
+			t.Fatal("expected invalid FreedomAllowIPs to fail node startup")
+		}
+		if !strings.Contains(err.Error(), "FreedomAllowIPs[0]") {
+			t.Fatalf("node.Start() error = %q, want FreedomAllowIPs[0]", err.Error())
+		}
+	})
+}
+
 // expectVLESSGlobalRejection asserts the managed wrapper refuses this source
 // IP. A quota rejection closes the stream promptly, so a slow failure is
 // treated as an inconclusive hang instead of a pass.
@@ -263,24 +375,37 @@ type vlessGlobalEchoServer struct {
 	conns    map[net.Conn]struct{}
 	closed   bool
 	wg       sync.WaitGroup
+	accepted atomic.Int64
 }
 
-// startVLESSGlobalEchoServer starts a local TCP echo service and returns its
-// address. The Xray freedom outbound connects here through the real data path.
+func (s *vlessGlobalEchoServer) addr() string {
+	return s.listener.Addr().String()
+}
+
+// startVLESSGlobalEchoServerOn starts a local TCP echo service on listenIP and
+// returns its handle. The Xray freedom outbound connects here through the real
+// data path.
 //
 // Its cleanup is registered before the controllers start, so LIFO cleanup runs
 // the controller shutdown first and this echo shutdown last.
+// startVLESSGlobalEchoServer starts a local TCP echo service on 127.0.0.1 and
+// returns its address.
 func startVLESSGlobalEchoServer(t *testing.T) string {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	return startVLESSGlobalEchoServerOn(t, "127.0.0.1").addr()
+}
+
+func startVLESSGlobalEchoServerOn(t *testing.T, listenIP string) *vlessGlobalEchoServer {
+	t.Helper()
+	listener, err := net.Listen("tcp", net.JoinHostPort(listenIP, "0"))
 	if err != nil {
-		t.Fatalf("echo listener: %v", err)
+		t.Fatalf("echo listener on %s: %v", listenIP, err)
 	}
 	server := &vlessGlobalEchoServer{listener: listener, conns: make(map[net.Conn]struct{})}
 	server.wg.Add(1)
 	go server.serve()
 	t.Cleanup(server.shutdown)
-	return listener.Addr().String()
+	return server
 }
 
 func (s *vlessGlobalEchoServer) serve() {
@@ -290,6 +415,7 @@ func (s *vlessGlobalEchoServer) serve() {
 		if err != nil {
 			return
 		}
+		s.accepted.Add(1)
 		if !s.track(conn) {
 			_ = conn.Close()
 			return
@@ -339,7 +465,7 @@ func (s *vlessGlobalEchoServer) shutdown() {
 // addVLESSGlobalEchoOutbound registers a freedom outbound that explicitly
 // allows loopback destinations. Xray-core's default freedom final rule blocks
 // private IPs for VLESS-family inbounds, which would blackhole the test echo.
-// The outbound is test-only and lives outside the production controller path.
+// Retained for other real-core tests in this package.
 func addVLESSGlobalEchoOutbound(t *testing.T, server *core.Instance, tag string) {
 	t.Helper()
 	settings := json.RawMessage(`{"finalRules":[{"action":"allow","ip":["127.0.0.0/8"]}]}`)
@@ -408,6 +534,10 @@ func (*vlessGlobalPanelClient) ReportIllegal(*[]api.DetectResult) error       { 
 // VLESS request header and one echo round trip. Errors include quota rejection:
 // the managed wrapper closes the stream before any response header is written.
 func dialVLESSGlobalEcho(sourceIP, serverAddress, echoAddress, userID string) (net.Conn, error) {
+	return dialVLESSGlobalEchoWithTimeout(sourceIP, serverAddress, echoAddress, userID, 6*time.Second)
+}
+
+func dialVLESSGlobalEchoWithTimeout(sourceIP, serverAddress, echoAddress, userID string, ioTimeout time.Duration) (net.Conn, error) {
 	id, err := uuid.ParseString(userID)
 	if err != nil {
 		return nil, fmt.Errorf("parse client UUID: %w", err)
@@ -430,7 +560,7 @@ func dialVLESSGlobalEcho(sourceIP, serverAddress, echoAddress, userID string) (n
 		_ = conn.Close()
 		return nil, err
 	}
-	if err := conn.SetDeadline(time.Now().Add(6 * time.Second)); err != nil {
+	if err := conn.SetDeadline(time.Now().Add(ioTimeout)); err != nil {
 		return fail(err)
 	}
 	if _, err := conn.Write(header); err != nil {

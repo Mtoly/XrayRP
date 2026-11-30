@@ -3,6 +3,7 @@ package controller
 import (
 	"encoding/json"
 	"fmt"
+	"net/netip"
 
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/infra/conf"
@@ -43,6 +44,20 @@ func buildOutbound(config *Config, node outboundNodeView, tag string) (*core.Out
 	// Used for Shadowsocks-Plugin
 	if node.nodeType == "dokodemo-door" {
 		proxySetting.Redirect = fmt.Sprintf("127.0.0.1:%d", node.port-1)
+	}
+	if len(config.FreedomAllowIPs) > 0 {
+		for i, cidr := range config.FreedomAllowIPs {
+			if _, err := netip.ParsePrefix(cidr); err != nil {
+				return nil, fmt.Errorf("invalid FreedomAllowIPs[%d]: %w", i, err)
+			}
+		}
+
+		proxySetting.FinalRules = []*conf.FreedomFinalRuleConfig{
+			{
+				Action: "allow",
+				IP:     conf.NewStringList(config.FreedomAllowIPs),
+			},
+		}
 	}
 	var setting json.RawMessage
 	setting, err := json.Marshal(proxySetting)

@@ -13,8 +13,14 @@ func TestConfigClonePreservesNilAndEmptyCollections(t *testing.T) {
 		t.Fatal("expected cloning a nil config to return nil")
 	}
 
+	nilSlices := (&Config{}).Clone()
+	if nilSlices.FreedomAllowIPs != nil {
+		t.Fatalf("expected nil FreedomAllowIPs to remain nil, got %#v", nilSlices.FreedomAllowIPs)
+	}
+
 	original := &Config{
 		CertConfig:      &mylego.CertConfig{DNSEnv: map[string]string{}},
+		FreedomAllowIPs: make([]string, 0, 1),
 		FallBackConfigs: make([]*FallBackConfig, 0, 1),
 		REALITYConfigs: &REALITYConfig{
 			ServerNames: make([]string, 0, 1),
@@ -29,6 +35,9 @@ func TestConfigClonePreservesNilAndEmptyCollections(t *testing.T) {
 	if cloned.CertConfig == nil || cloned.CertConfig.DNSEnv == nil {
 		t.Fatal("expected empty certificate DNS environment to remain non-nil")
 	}
+	if cloned.FreedomAllowIPs == nil || len(cloned.FreedomAllowIPs) != 0 {
+		t.Fatalf("expected empty FreedomAllowIPs slice to remain non-nil and empty, got %#v", cloned.FreedomAllowIPs)
+	}
 	if cloned.FallBackConfigs == nil {
 		t.Fatal("expected empty fallback collection to remain non-nil")
 	}
@@ -39,7 +48,8 @@ func TestConfigClonePreservesNilAndEmptyCollections(t *testing.T) {
 
 func TestConfigCloneDetachesNestedValues(t *testing.T) {
 	original := &Config{
-		ListenIP: "0.0.0.0",
+		ListenIP:        "0.0.0.0",
+		FreedomAllowIPs: []string{"198.18.0.0/15", "64:ff9b:1:e912::/64"},
 		CertConfig: &mylego.CertConfig{
 			CertMode:    "dns",
 			CertDomain:  "node.example.com",
@@ -112,6 +122,7 @@ func TestConfigCloneDetachesNestedValues(t *testing.T) {
 		t.Fatal("expected nested runtime configs to be detached")
 	}
 
+	cloned.FreedomAllowIPs[0] = "10.0.0.0/8"
 	cloned.CertConfig.DNSEnv["DNS_TOKEN"] = "clone-token"
 	cloned.CertConfig.CertFile = "/tmp/clone.crt"
 	cloned.AutoSpeedLimitConfig.Limit = 200
@@ -122,6 +133,9 @@ func TestConfigCloneDetachesNestedValues(t *testing.T) {
 	cloned.WebSocketConfig.Endpoint = "wss://clone.example/ws"
 	cloned.TrustedXForwardedFor[0] = "clone-header"
 
+	if original.FreedomAllowIPs[0] != "198.18.0.0/15" {
+		t.Fatalf("FreedomAllowIPs slice was aliased: %#v", original.FreedomAllowIPs)
+	}
 	if original.TrustedXForwardedFor[0] != "CF-Connecting-IP" {
 		t.Fatalf("trusted forwarded headers were aliased: %#v", original.TrustedXForwardedFor)
 	}
