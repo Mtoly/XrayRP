@@ -381,6 +381,14 @@ When server-side VLESS Encryption is enabled (a non-empty `decryption` other tha
 
 Raw `extra`, `xmux`, and `downloadSettings` shapes can vary between panel and Xray-core versions. Validate the minimal transport first, then add only fields supported by the exact deployed panel, adapter, and Xray-core versions.
 
+### REALITY client compatibility (`X25519MLKEM768`)
+
+Starting with XrayRP `0.9.2`, the pinned `github.com/xtls/reality` (upstream behavior since 2026-09-08, currently `v0.0.0-20261014101318-83f621788ca8`) requires the TLS 1.3 ClientHello to present an `X25519MLKEM768` key share ahead of the optional `X25519` share. A ClientHello without one is not authenticated as REALITY: the server silently falls back to the configured `dest`, and the client reports REALITY authentication failure. XrayRP does not bypass or downgrade the upstream handshake validation.
+
+- **Mihomo / Clash Meta**: Set `reality-opts.support-x25519mlkem768: true`; it defaults to `false`, which strips `X25519MLKEM768` from the uTLS ClientHello. Builds that accept the VLESS share URI can instead carry `support-x25519mlkem768=true`. Whether a subscription emits this option is controlled by the panel or subscription template. Pair either form with a uTLS `client-fingerprint` that emits `X25519MLKEM768`, such as `chrome`; older uTLS profiles such as `firefox`, `safari`, `ios`, and the `edge` Auto profile do not emit it.
+- **sing-box**: Releases through `v1.14.4` strip `X25519MLKEM768` from the REALITY ClientHello; use a build containing upstream commit `3950135` (`v1.14.5` or later). Enable `utls` with a fingerprint that emits `X25519MLKEM768`, such as `chrome`, and keep `short_id` matching the server. Omit the `transport` block for plain TCP/raw.
+- **Xray-core**: Clients send `X25519MLKEM768` by default on current builds with a compatible fingerprint such as `chrome` and need no extra compatibility flag.
+
 ## AnyTLS `padding_scheme`
 
 Xboard sends AnyTLS `padding_scheme` as an array. The commonly used default shape is:
