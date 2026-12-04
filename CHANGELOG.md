@@ -2,6 +2,22 @@
 
 Notable user-facing, compatibility, security, performance, and operational changes are recorded here. Dates use `YYYY-MM-DD`. Internal test-only changes are included only when they alter the project's quality or release contract.
 
+## 0.9.17
+
+### Security
+
+- Updated `github.com/pion/dtls/v3` from `v3.1.5` to `v3.1.14` to address six Dependabot alerts ([#345](https://github.com/Mtoly/XrayRP/pull/345)).
+- Updated `github.com/insomniacslk/dhcp` from revision `5adc3eb26f91` to `c76316d4aa82` to address [GHSA-jp3c-6v3g-mpxv](https://github.com/advisories/GHSA-jp3c-6v3g-mpxv). The DHCP DNS transport is included in builds with the `with_dhcp` tag ([#346](https://github.com/Mtoly/XrayRP/pull/346)).
+
+### Documentation
+
+- Documented REALITY `X25519MLKEM768` compatibility and client settings for Mihomo, sing-box, and Xray-core. See [Xboard compatibility](docs/xboard-newv2board.md#reality-client-compatibility-x25519mlkem768).
+
+### Changed
+
+- Updated Go dependencies, including `go-redis/v9` to `v9.24.1`, `x/crypto` to `v0.59.0`, and `x/mod` to `v0.43.0`.
+- Updated the Alpine runtime image to `3.24.4` and refreshed the pinned Go setup, CodeQL, Docker login, SBOM, and Cosign actions.
+
 ## 0.9.16 - 2026-11-30
 
 ### Added
