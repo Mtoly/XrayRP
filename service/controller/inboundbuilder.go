@@ -69,6 +69,9 @@ func buildInboundWithUsers(config *Config, node inboundListenerView, tag string,
 				Password: u.UUID,
 			})
 		}
+		if len(accounts) == 0 && len(*userInfo) > 0 {
+			return nil, fmt.Errorf("Socks user list produced no accounts")
+		}
 		proxySetting = &conf.SocksServerConfig{
 			AuthMethod: "password",
 			Accounts:   accounts,
@@ -85,6 +88,9 @@ func buildInboundWithUsers(config *Config, node inboundListenerView, tag string,
 				Username: u.UUID,
 				Password: u.UUID,
 			})
+		}
+		if len(accounts) == 0 {
+			return nil, fmt.Errorf("refusing to build HTTP inbound with zero accounts")
 		}
 		proxySetting = &conf.HTTPServerConfig{
 			Accounts: accounts,

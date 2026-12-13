@@ -224,7 +224,7 @@ func (h *Hysteria2Service) StartContext(parent context.Context) (err error) {
 	tag := fmt.Sprintf("%s_%s_%d_%d", nodeInfo.NodeType, h.config.ListenIP, nodeInfo.Port, nodeInfo.NodeID)
 	startAt := time.Now()
 
-	userInfo, err := api.GetUserListContext(ctx, h.apiClient)
+	userInfo, userCommit, err := api.GetUserListContextWithCommit(ctx, h.apiClient)
 	if err != nil {
 		return fail(err)
 	}
@@ -369,6 +369,9 @@ func (h *Hysteria2Service) StartContext(parent context.Context) (err error) {
 	h.watcherDone = watcherDone
 	h.trafficCancel = candidate.cancel
 	h.lifecycleMu.Unlock()
+	if userCommit != nil {
+		userCommit()
+	}
 	if admission != nil {
 		admission.SetUsers(admissionLimits)
 	}

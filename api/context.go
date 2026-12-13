@@ -104,6 +104,28 @@ func GetUserListContext(ctx context.Context, client interface{ GetUserList() (*[
 	return value, finishContextCall(ctx, err)
 }
 
+// GetUserListContextWithCommit fetches the users and returns a callback that
+// publishes the matching response validator. Callers invoke the callback only
+// after applying the list; returning without invoking it leaves the previous
+// validator in place so a failed sync can fetch the same version again.
+func GetUserListContextWithCommit(ctx context.Context, client interface{ GetUserList() (*[]UserInfo, error) }) (*[]UserInfo, func(), error) {
+	if provider, ok := client.(interface {
+		GetUserListContextWithCommit(context.Context) (*[]UserInfo, func(), error)
+	}); ok {
+		ctx = contextOrBackground(ctx)
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		value, commit, err := provider.GetUserListContextWithCommit(ctx)
+		if err = finishContextCall(ctx, err); err != nil {
+			return nil, nil, err
+		}
+		return value, commit, nil
+	}
+	value, err := GetUserListContext(ctx, client)
+	return value, nil, err
+}
+
 func GetNodeRuleContext(ctx context.Context, client interface{ GetNodeRule() (*[]DetectRule, error) }) (*[]DetectRule, error) {
 	ctx = contextOrBackground(ctx)
 	if err := ctx.Err(); err != nil {

@@ -187,7 +187,7 @@ func (s *AnyTLSService) StartContext(parent context.Context) (err error) {
 	tag := fmt.Sprintf("%s_%s_%d_%d", nodeInfo.NodeType, s.config.ListenIP, nodeInfo.Port, nodeInfo.NodeID)
 	startAt := time.Now()
 
-	userInfo, err := api.GetUserListContext(ctx, s.apiClient)
+	userInfo, userCommit, err := api.GetUserListContextWithCommit(ctx, s.apiClient)
 	if err != nil {
 		return fail(err)
 	}
@@ -309,6 +309,9 @@ func (s *AnyTLSService) StartContext(parent context.Context) (err error) {
 	s.state = stateRunning
 	s.runtimeErr = nil
 	s.lifecycleMu.Unlock()
+	if userCommit != nil {
+		userCommit()
+	}
 	s.health.RecordSuccessfulSync(time.Now())
 	s.refreshCertificateExpiry()
 

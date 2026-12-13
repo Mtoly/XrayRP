@@ -84,7 +84,7 @@ func (c *Controller) StartContext(parent context.Context) error {
 		return fail(err)
 	}
 
-	userInfo, err := api.GetUserListContext(ctx, c.apiClient)
+	userInfo, userCommit, err := api.GetUserListContextWithCommit(ctx, c.apiClient)
 	if err != nil {
 		return fail(err)
 	}
@@ -166,6 +166,9 @@ func (c *Controller) StartContext(parent context.Context) error {
 	c.clientInfo = clientInfo
 	c.lifecycleMu.Unlock()
 	c.commitRuntimeStateWithUserOverlay(candidateState, overlay)
+	if userCommit != nil {
+		userCommit()
+	}
 	c.publishLifecycleRunning(ownership)
 	c.health.RecordSuccessfulSync(time.Now())
 	c.refreshCertificateExpiry()

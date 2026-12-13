@@ -2,8 +2,10 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
+	xraycommon "github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/protocol"
 
 	"github.com/Mtoly/XrayRP/api"
@@ -86,12 +88,20 @@ func (c *Controller) addInboundForSSPluginContext(ctx context.Context, node node
 }
 
 func (c *Controller) rebuildInboundWithUsersWithSnapshotConfigContext(ctx context.Context, userInfo *[]api.UserInfo, snapshot *api.NodeSnapshot, tag string, config *Config) error {
-	// Remove existing inbound if present (ignore errors for first-time setup).
-	_ = c.removeInboundContext(ctx, tag)
+	// Remove the existing inbound first; an absent handler is expected on the
+	// first build and while an HTTP inbound is suspended.
+	if err := c.removeInboundContext(ctx, tag); err != nil && !errors.Is(err, xraycommon.ErrNoClue) {
+		return err
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	inboundConfig, err := buildInboundWithUsers(config, inboundViewFromSnapshot(snapshot).listener, tag, userInfo)
+	listener := inboundViewFromSnapshot(snapshot).listener
+	if listener.nodeType == "HTTP" && userInfo != nil && len(*userInfo) == 0 {
+		c.logger.Printf("Suspended HTTP inbound %s: empty user list", tag)
+		return nil
+	}
+	inboundConfig, err := buildInboundWithUsers(config, listener, tag, userInfo)
 	if err != nil {
 		return err
 	}

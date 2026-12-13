@@ -21,6 +21,7 @@ type syncApplySnapshot struct {
 	// observers. Runtime preparation uses NodeSnapshot directly.
 	NodeInfo          *api.NodeInfo
 	UserList          *[]api.UserInfo
+	userCommit        func()
 	RuleList          *[]api.DetectRule
 	CertConfig        *api.XrayRCertConfig
 	BaseConfig        *api.BaseConfig
@@ -273,7 +274,7 @@ func (a nodeRuntimeStateApplyModule) fetchSyncApplySnapshotContext(ctx context.C
 	}
 
 	if fetchUsers {
-		userList, err := api.GetUserListContext(ctx, c.apiClient)
+		userList, commit, err := api.GetUserListContextWithCommit(ctx, c.apiClient)
 		if err != nil {
 			if errors.Is(err, api.ErrUserNotModified) {
 				snapshot.UserList = cloneUserList(currentUserList)
@@ -282,6 +283,7 @@ func (a nodeRuntimeStateApplyModule) fetchSyncApplySnapshotContext(ctx context.C
 			}
 		} else {
 			snapshot.UserList = cloneUserList(userList)
+			snapshot.userCommit = commit
 		}
 	}
 
@@ -323,6 +325,8 @@ func (a nodeRuntimeStateApplyModule) applySyncSnapshot(snapshot syncApplySnapsho
 }
 
 func (a nodeRuntimeStateApplyModule) applySyncSnapshotContext(ctx context.Context, snapshot syncApplySnapshot) error {
+	userCommit := snapshot.userCommit
+	snapshot.userCommit = nil
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -519,6 +523,9 @@ func (a nodeRuntimeStateApplyModule) applySyncSnapshotContext(ctx context.Contex
 		}
 	} else if publishUserState {
 		c.commitUserListWithOverlay(effectiveUsers, userOverlay)
+	}
+	if publishUserState && userCommit != nil {
+		userCommit()
 	}
 	if candidateRuleStateChanged &&
 		appliedRuleTag != "" &&

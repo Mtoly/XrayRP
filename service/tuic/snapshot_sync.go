@@ -45,7 +45,7 @@ func (s *TuicService) syncSnapshotsContext(ctx context.Context, scope service.Sn
 }
 
 func (s *TuicService) syncUserSnapshotContext(ctx context.Context) error {
-	users, err := api.GetUserListContext(ctx, s.apiClient)
+	users, commit, err := api.GetUserListContextWithCommit(ctx, s.apiClient)
 	if errors.Is(err, api.ErrUserNotModified) {
 		return nil
 	}
@@ -63,6 +63,9 @@ func (s *TuicService) syncUserSnapshotContext(ctx context.Context) error {
 		return fmt.Errorf("apply TUIC users: %w", err)
 	}
 	service.RecordSnapshotSyncApplied(s.apiClient, service.SnapshotSyncUsers)
+	if commit != nil {
+		commit()
+	}
 	return nil
 }
 

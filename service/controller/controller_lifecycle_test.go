@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -8,6 +9,50 @@ import (
 	"github.com/Mtoly/XrayRP/api"
 	"github.com/Mtoly/XrayRP/common/limiter"
 )
+
+func TestControllerStartCommitsUserETagAfterStateCommit(t *testing.T) {
+	commits := 0
+	client := &deferredLifecycleAPI{fakeControllerAPI: newFakeControllerAPI(), commits: &commits}
+	controller := newLifecycleTestController(client, false)
+	controller.syncCoordinatorFactory = func(syncActionExecutor) syncCoordinatorLifecycle {
+		return &fakeLifecycleCoordinator{}
+	}
+
+	if err := controller.Start(); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	defer controller.Close()
+	if commits != 1 {
+		t.Fatalf("user commit calls = %d, want 1", commits)
+	}
+}
+
+func TestControllerStartSkipsUserCommitWhenStateIsNotCommitted(t *testing.T) {
+	commits := 0
+	client := &deferredLifecycleAPI{fakeControllerAPI: newFakeControllerAPI(), commits: &commits}
+	controller := newLifecycleTestController(client, false)
+	userErr := errors.New("add users failed")
+	controller.syncApplyHooks.runtime.addUsers = func(*[]api.UserInfo, *api.NodeInfo, string, *Config) error {
+		return userErr
+	}
+
+	err := controller.Start()
+	if !errors.Is(err, userErr) {
+		t.Fatalf("Start() error = %v, want %v", err, userErr)
+	}
+	if commits != 0 {
+		t.Fatalf("user commit calls = %d, want 0", commits)
+	}
+}
+
+type deferredLifecycleAPI struct {
+	*fakeControllerAPI
+	commits *int
+}
+
+func (c *deferredLifecycleAPI) GetUserListContextWithCommit(context.Context) (*[]api.UserInfo, func(), error) {
+	return c.userList, func() { *c.commits++ }, nil
+}
 
 func TestControllerStartUserFailureRollsBackRuntimeWithoutPublishingState(t *testing.T) {
 	userErr := errors.New("add users failed")

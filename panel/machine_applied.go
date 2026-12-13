@@ -122,8 +122,19 @@ func (c *machineAppliedPanelClient) GetUserList() (*[]api.UserInfo, error) {
 }
 
 func (c *machineAppliedPanelClient) GetUserListContext(ctx context.Context) (*[]api.UserInfo, error) {
-	if err := ctx.Err(); err != nil {
+	users, commit, err := c.GetUserListContextWithCommit(ctx)
+	if err != nil {
 		return nil, err
+	}
+	if commit != nil {
+		commit()
+	}
+	return users, nil
+}
+
+func (c *machineAppliedPanelClient) GetUserListContextWithCommit(ctx context.Context) (*[]api.UserInfo, func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
 	}
 	c.mu.Lock()
 	if c.seedUsersPending {
@@ -132,19 +143,19 @@ func (c *machineAppliedPanelClient) GetUserListContext(ctx context.Context) (*[]
 		c.captured.userList = cloneMachineUserList(users)
 		c.captured.userListSet = true
 		c.mu.Unlock()
-		return users, nil
+		return users, nil, nil
 	}
 	c.mu.Unlock()
 
-	users, err := api.GetUserListContext(ctx, c.source)
+	users, commit, err := api.GetUserListContextWithCommit(ctx, c.source)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	c.mu.Lock()
 	c.captured.userList = cloneMachineUserList(users)
 	c.captured.userListSet = true
 	c.mu.Unlock()
-	return cloneMachineUserList(users), nil
+	return cloneMachineUserList(users), commit, nil
 }
 
 func (c *machineAppliedPanelClient) GetNodeRule() (*[]api.DetectRule, error) {

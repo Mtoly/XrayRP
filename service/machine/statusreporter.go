@@ -118,6 +118,10 @@ func (a *machineReportingAPI) GetUserListContext(ctx context.Context) (*[]api.Us
 	return api.GetUserListContext(ctx, a.machinePanelClient)
 }
 
+func (a *machineReportingAPI) GetUserListContextWithCommit(ctx context.Context) (*[]api.UserInfo, func(), error) {
+	return api.GetUserListContextWithCommit(ctx, a.machinePanelClient)
+}
+
 func (a *machineReportingAPI) GetNodeRuleContext(ctx context.Context) (*[]api.DetectRule, error) {
 	return api.GetNodeRuleContext(ctx, a.machinePanelClient)
 }

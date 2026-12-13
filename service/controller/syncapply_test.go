@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"regexp"
 	"sync"
@@ -2374,4 +2376,444 @@ func TestSyncApply_UserDeletionAppliesOnlyDeletedLimiterUsers(t *testing.T) {
 	}
 	assertUserPayload(t, recorder.updatedLimiterPayloads[0], nil)
 	assertUserPayload(t, recorder.deletedLimiterPayloads[0], []api.UserInfo{removed})
+}
+
+func TestSyncUsersDefersUserETagUntilRuntimeApplySucceeds(t *testing.T) {
+	var headers []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/server/UniProxy/user" {
+			t.Errorf("unexpected request path %q", r.URL.Path)
+		}
+		headers = append(headers, r.Header.Get("If-None-Match"))
+		if r.Header.Get("If-None-Match") == "v2" {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Etag", "v2")
+		_, _ = w.Write([]byte(`{"users":[{"id":1,"uuid":"uuid-1"},{"id":2,"uuid":"uuid-2"}]}`))
+	}))
+	defer server.Close()
+
+	client := newV2board.New(&api.Config{APIHost: server.URL, NodeID: 1, NodeType: "V2ray"})
+	controller, recorder := newTestSyncApplyController(client)
+	node := &api.NodeInfo{NodeType: "V2ray", NodeID: 1, Port: 443}
+	controller.setNodeState(node, controller.buildNodeTagFrom(node))
+	currentUsers := []api.UserInfo{{UID: 1, Email: "uuid-1@v2board.user", UUID: "uuid-1"}}
+	controller.setUserList(&currentUsers)
+
+	action := newSyncAction(syncActionTypeSyncUsers, syncActionSourcePolling, syncActionMetadata{Trigger: "deferred_etag"})
+	recorder.updateLimiterErr = errors.New("runtime apply failed")
+	if err := controller.ExecuteSyncAction(context.Background(), action); err == nil {
+		t.Fatal("ExecuteSyncAction() error = nil, want runtime apply failure")
+	}
+
+	recorder.updateLimiterErr = nil
+	if err := controller.ExecuteSyncAction(context.Background(), action); err != nil {
+		t.Fatalf("second ExecuteSyncAction() error = %v", err)
+	}
+	if err := controller.ExecuteSyncAction(context.Background(), action); err != nil {
+		t.Fatalf("third ExecuteSyncAction() error = %v", err)
+	}
+
+	wantHeaders := []string{"", "", "v2"}
+	if !reflect.DeepEqual(headers, wantHeaders) {
+		t.Fatalf("If-None-Match headers = %#v, want %#v", headers, wantHeaders)
+	}
+	_, _, users := controller.getSnapshotState()
+	if users == nil || len(*users) != 2 {
+		t.Fatalf("committed users = %#v, want two users", users)
+	}
+}
+
+type userListPanelResponse struct {
+	etag string
+	body string
+}
+
+type userListPanel struct {
+	mu      sync.Mutex
+	current userListPanelResponse
+	headers []string
+}
+
+func newUserListPanel(t *testing.T) (*userListPanel, *httptest.Server) {
+	t.Helper()
+	panel := &userListPanel{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/server/UniProxy/user" {
+			t.Errorf("unexpected request path %q", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		panel.mu.Lock()
+		current := panel.current
+		panel.headers = append(panel.headers, r.Header.Get("If-None-Match"))
+		panel.mu.Unlock()
+		if current.etag != "" && r.Header.Get("If-None-Match") == current.etag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if current.etag != "" {
+			w.Header().Set("Etag", current.etag)
+		}
+		_, _ = w.Write([]byte(current.body))
+	}))
+	t.Cleanup(server.Close)
+	return panel, server
+}
+
+func (p *userListPanel) set(etag, body string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.current = userListPanelResponse{etag: etag, body: body}
+}
+
+func (p *userListPanel) requestHeaders() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]string(nil), p.headers...)
+}
+
+func newUserListSyncController(t *testing.T, apiHost string, current *[]api.UserInfo) (*Controller, *syncApplyRecorder) {
+	t.Helper()
+	return newUserListSyncControllerForType(t, apiHost, "V2ray", current)
+}
+
+func newUserListSyncControllerForType(t *testing.T, apiHost, nodeType string, current *[]api.UserInfo) (*Controller, *syncApplyRecorder) {
+	t.Helper()
+	client := newV2board.New(&api.Config{APIHost: apiHost, NodeID: 1, NodeType: nodeType})
+	controller, recorder := newTestSyncApplyController(client)
+	node := &api.NodeInfo{NodeType: nodeType, NodeID: 1, Port: 443}
+	controller.setNodeState(node, controller.buildNodeTagFrom(node))
+	if current != nil {
+		controller.setUserList(current)
+	}
+	return controller, recorder
+}
+
+func userUIDs(users []api.UserInfo) []int {
+	uids := make([]int, len(users))
+	for index, user := range users {
+		uids[index] = user.UID
+	}
+	return uids
+}
+
+func TestSyncUsersTransitionsOneZeroOne(t *testing.T) {
+	userA := api.UserInfo{UID: 1, Email: "uuid-1@v2board.user", UUID: "uuid-1"}
+	current := []api.UserInfo{userA}
+	panel, server := newUserListPanel(t)
+	controller, recorder := newUserListSyncController(t, server.URL, &current)
+	action := newSyncAction(syncActionTypeSyncUsers, syncActionSourcePolling, syncActionMetadata{Trigger: "one_zero_one"})
+
+	panel.set("v1", `{"users":[{"id":1,"uuid":"uuid-1"}]}`)
+	if err := controller.ExecuteSyncAction(context.Background(), action); err != nil {
+		t.Fatalf("first ExecuteSyncAction() error = %v", err)
+	}
+
+	panel.set("v2", `{"users":[]}`)
+	if err := controller.ExecuteSyncAction(context.Background(), action); err != nil {
+		t.Fatalf("empty ExecuteSyncAction() error = %v", err)
+	}
+	_, _, users := controller.getSnapshotState()
+	if users == nil || len(*users) != 0 {
+		t.Fatalf("committed users after empty = %#v, want non-nil empty list", users)
+	}
+	if got := userUIDs(recorder.deletedLimiterPayloads[len(recorder.deletedLimiterPayloads)-1]); !reflect.DeepEqual(got, []int{1}) {
+		t.Fatalf("deleted limiter uids = %#v, want [1]", got)
+	}
+
+	panel.set("v3", `{"users":[{"id":1,"uuid":"uuid-1"}]}`)
+	if err := controller.ExecuteSyncAction(context.Background(), action); err != nil {
+		t.Fatalf("restored ExecuteSyncAction() error = %v", err)
+	}
+	_, _, users = controller.getSnapshotState()
+	if users == nil || !reflect.DeepEqual(userUIDs(*users), []int{1}) {
+		t.Fatalf("committed users after restore = %#v, want [1]", users)
+	}
+	if got := userUIDs(recorder.addedLimiterPayloads[len(recorder.addedLimiterPayloads)-1]); !reflect.DeepEqual(got, []int{1}) {
+		t.Fatalf("added limiter uids = %#v, want [1]", got)
+	}
+
+	updateCalls := recorder.updateLimiterCalls
+	if err := controller.ExecuteSyncAction(context.Background(), action); err != nil {
+		t.Fatalf("not-modified ExecuteSyncAction() error = %v", err)
+	}
+	if recorder.updateLimiterCalls != updateCalls {
+		t.Fatalf("not-modified repeat changed limiter %d times", recorder.updateLimiterCalls-updateCalls)
+	}
+	if got, want := panel.requestHeaders(), []string{"", "v1", "v2", "v3"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("If-None-Match headers = %#v, want %#v", got, want)
+	}
+}
+
+func TestResyncAllDropsUserETagWhenLaterRuleFetchFails(t *testing.T) {
+	var headers []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/server/UniProxy/config":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"server_port":443,"network":"tcp"}`))
+		case "/api/v1/server/UniProxy/user":
+			headers = append(headers, r.Header.Get("If-None-Match"))
+			if r.Header.Get("If-None-Match") == "v1" {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Etag", "v1")
+			_, _ = w.Write([]byte(`{"users":[{"id":1,"uuid":"uuid-1"}]}`))
+		default:
+			t.Errorf("unexpected request path %q", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	client := &ruleFailingPanelClient{APIClient: newV2board.New(&api.Config{APIHost: server.URL, NodeID: 1, NodeType: "V2ray"})}
+	nodeSnapshot, err := client.GetNodeSnapshot()
+	if err != nil {
+		t.Fatalf("GetNodeSnapshot() error = %v", err)
+	}
+	controller, _ := newTestSyncApplyController(client)
+	controller.setNodeSnapshot(nodeSnapshot, controller.buildNodeTagFromSnapshot(nodeSnapshot))
+	empty := []api.UserInfo{}
+	controller.setUserList(&empty)
+
+	client.setRuleError(errors.New("rule fetch failed"))
+	action := newSyncAction(syncActionTypeResyncAll, syncActionSourcePolling, syncActionMetadata{Trigger: "later_fetch_failed"})
+	if err := controller.ExecuteSyncAction(context.Background(), action); err == nil {
+		t.Fatal("ExecuteSyncAction() error = nil, want rule fetch failure")
+	}
+	if err := controller.ExecuteSyncAction(context.Background(), action); err == nil {
+		t.Fatal("repeated ExecuteSyncAction() error = nil, want rule fetch failure")
+	}
+
+	client.setRuleError(nil)
+	if err := controller.ExecuteSyncAction(context.Background(), action); err != nil {
+		t.Fatalf("ExecuteSyncAction() after rule recovery error = %v", err)
+	}
+	if err := controller.ExecuteSyncAction(context.Background(), action); err != nil {
+		t.Fatalf("ExecuteSyncAction() after user validator commit error = %v", err)
+	}
+
+	wantHeaders := []string{"", "", "", "v1"}
+	if !reflect.DeepEqual(headers, wantHeaders) {
+		t.Fatalf("If-None-Match headers = %#v, want %#v", headers, wantHeaders)
+	}
+}
+
+type ruleFailingPanelClient struct {
+	*newV2board.APIClient
+	mu  sync.Mutex
+	err error
+}
+
+func (c *ruleFailingPanelClient) GetNodeRuleContext(context.Context) (*[]api.DetectRule, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.err != nil {
+		return nil, c.err
+	}
+	rules := []api.DetectRule{}
+	return &rules, nil
+}
+
+func (c *ruleFailingPanelClient) setRuleError(err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.err = err
+}
+
+func TestSyncUsersTransitionsTwoOneTwo(t *testing.T) {
+	current := []api.UserInfo{
+		{UID: 1, Email: "uuid-1@v2board.user", UUID: "uuid-1"},
+		{UID: 2, Email: "uuid-2@v2board.user", UUID: "uuid-2"},
+	}
+	panel, server := newUserListPanel(t)
+	controller, recorder := newUserListSyncController(t, server.URL, &current)
+	action := newSyncAction(syncActionTypeSyncUsers, syncActionSourcePolling, syncActionMetadata{Trigger: "two_one_two"})
+
+	panel.set("v1", `{"users":[{"id":1,"uuid":"uuid-1"},{"id":2,"uuid":"uuid-2"}]}`)
+	if err := controller.ExecuteSyncAction(context.Background(), action); err != nil {
+		t.Fatalf("first ExecuteSyncAction() error = %v", err)
+	}
+
+	panel.set("v2", `{"users":[{"id":2,"uuid":"uuid-2"}]}`)
+	if err := controller.ExecuteSyncAction(context.Background(), action); err != nil {
+		t.Fatalf("narrow ExecuteSyncAction() error = %v", err)
+	}
+	_, _, users := controller.getSnapshotState()
+	if users == nil || !reflect.DeepEqual(userUIDs(*users), []int{2}) {
+		t.Fatalf("committed users after narrow = %#v, want [2]", users)
+	}
+	if got := userUIDs(recorder.deletedLimiterPayloads[len(recorder.deletedLimiterPayloads)-1]); !reflect.DeepEqual(got, []int{1}) {
+		t.Fatalf("deleted limiter uids = %#v, want [1]", got)
+	}
+
+	panel.set("v3", `{"users":[{"id":1,"uuid":"uuid-1"},{"id":2,"uuid":"uuid-2"}]}`)
+	if err := controller.ExecuteSyncAction(context.Background(), action); err != nil {
+		t.Fatalf("restored ExecuteSyncAction() error = %v", err)
+	}
+	_, _, users = controller.getSnapshotState()
+	if users == nil || !reflect.DeepEqual(userUIDs(*users), []int{1, 2}) {
+		t.Fatalf("committed users after restore = %#v, want [1 2]", users)
+	}
+	if got := userUIDs(recorder.addedLimiterPayloads[len(recorder.addedLimiterPayloads)-1]); !reflect.DeepEqual(got, []int{1}) {
+		t.Fatalf("added limiter uids = %#v, want [1]", got)
+	}
+
+	updateCalls := recorder.updateLimiterCalls
+	if err := controller.ExecuteSyncAction(context.Background(), action); err != nil {
+		t.Fatalf("not-modified ExecuteSyncAction() error = %v", err)
+	}
+	if recorder.updateLimiterCalls != updateCalls {
+		t.Fatalf("not-modified repeat changed limiter %d times", recorder.updateLimiterCalls-updateCalls)
+	}
+	if got, want := panel.requestHeaders(), []string{"", "v1", "v2", "v3"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("If-None-Match headers = %#v, want %#v", got, want)
+	}
+}
+
+func TestSyncUsersHTTPEmptyNotModifiedAndInvalidResponse(t *testing.T) {
+	panel, server := newUserListPanel(t)
+	controller, _ := newUserListSyncControllerForType(t, server.URL, "HTTP", nil)
+	action := newSyncAction(syncActionTypeSyncUsers, syncActionSourcePolling, syncActionMetadata{Trigger: "http_empty"})
+
+	panel.set("empty-v1", `{"users":[]}`)
+	if err := controller.ExecuteSyncAction(context.Background(), action); err != nil {
+		t.Fatalf("first ExecuteSyncAction() error = %v", err)
+	}
+	_, _, users := controller.getSnapshotState()
+	if users == nil || len(*users) != 0 {
+		t.Fatalf("committed users = %#v, want non-nil empty list", users)
+	}
+
+	if err := controller.ExecuteSyncAction(context.Background(), action); err != nil {
+		t.Fatalf("not-modified ExecuteSyncAction() error = %v", err)
+	}
+
+	panel.set("bad", `{"users":null}`)
+	if err := controller.ExecuteSyncAction(context.Background(), action); err == nil {
+		t.Fatal("invalid ExecuteSyncAction() error = nil, want decode failure")
+	}
+	_, _, users = controller.getSnapshotState()
+	if users == nil || len(*users) != 0 {
+		t.Fatalf("committed users after invalid response = %#v, want non-nil empty list", users)
+	}
+	if got, want := panel.requestHeaders(), []string{"", "empty-v1", "empty-v1"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("If-None-Match headers = %#v, want %#v", got, want)
+	}
+}
+
+func TestSyncUsersRestoresHTTPUsersWhenLimiterApplyFails(t *testing.T) {
+	current := []api.UserInfo{{UID: 1, Email: "uuid-1@v2board.user", UUID: "uuid-1"}}
+	empty := []api.UserInfo{}
+	node := &api.NodeInfo{NodeType: "HTTP", NodeID: 1, Port: 443}
+	controller, recorder := newTestSyncApplyController(&fakeSyncApplyAPI{userList: &empty})
+	controller.setNodeState(node, controller.buildNodeTagFrom(node))
+	controller.setUserList(&current)
+	recorder.updateLimiterErr = errors.New("limiter apply failed")
+
+	action := newSyncAction(syncActionTypeSyncUsers, syncActionSourcePolling, syncActionMetadata{Trigger: "http_rollback"})
+	if err := controller.ExecuteSyncAction(context.Background(), action); err == nil {
+		t.Fatal("ExecuteSyncAction() error = nil, want limiter apply failure")
+	}
+	lastAdded := recorder.addedUserPayloads[len(recorder.addedUserPayloads)-1]
+	if got := userUIDs(lastAdded); !reflect.DeepEqual(got, []int{1}) {
+		t.Fatalf("restored runtime uids = %#v, want [1]", got)
+	}
+	_, _, users := controller.getSnapshotState()
+	if users == nil || !reflect.DeepEqual(userUIDs(*users), []int{1}) {
+		t.Fatalf("committed users after rollback = %#v, want [1]", users)
+	}
+}
+
+func TestSyncUsersInitialEmptyAndNotModified(t *testing.T) {
+	panel, server := newUserListPanel(t)
+	controller, recorder := newUserListSyncController(t, server.URL, nil)
+	action := newSyncAction(syncActionTypeSyncUsers, syncActionSourcePolling, syncActionMetadata{Trigger: "initial_empty"})
+
+	panel.set("empty-v1", `{"users":[]}`)
+	if err := controller.ExecuteSyncAction(context.Background(), action); err != nil {
+		t.Fatalf("first ExecuteSyncAction() error = %v", err)
+	}
+	_, _, users := controller.getSnapshotState()
+	if users == nil || len(*users) != 0 {
+		t.Fatalf("committed users = %#v, want non-nil empty list", users)
+	}
+	if recorder.addLimiterCalls != 1 || recorder.updateLimiterCalls != 0 {
+		t.Fatalf("initial empty limiter calls = add:%d update:%d, want 1/0", recorder.addLimiterCalls, recorder.updateLimiterCalls)
+	}
+
+	if err := controller.ExecuteSyncAction(context.Background(), action); err != nil {
+		t.Fatalf("second ExecuteSyncAction() error = %v", err)
+	}
+	if got, want := panel.requestHeaders(), []string{"", "empty-v1"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("If-None-Match headers = %#v, want %#v", got, want)
+	}
+}
+
+func TestSyncUsersKeepsTaggedEmptyAfterApplyFailure(t *testing.T) {
+	current := []api.UserInfo{{UID: 1, Email: "uuid-1@v2board.user", UUID: "uuid-1"}}
+	panel, server := newUserListPanel(t)
+	controller, recorder := newUserListSyncController(t, server.URL, &current)
+	action := newSyncAction(syncActionTypeSyncUsers, syncActionSourcePolling, syncActionMetadata{Trigger: "empty_apply_failure"})
+
+	panel.set("empty-v1", `{"users":[]}`)
+	recorder.updateLimiterErr = errors.New("limiter apply failed")
+	if err := controller.ExecuteSyncAction(context.Background(), action); err == nil {
+		t.Fatal("ExecuteSyncAction() error = nil, want limiter apply failure")
+	}
+	_, _, users := controller.getSnapshotState()
+	if users == nil || !reflect.DeepEqual(userUIDs(*users), []int{1}) {
+		t.Fatalf("committed users after failed apply = %#v, want [1]", users)
+	}
+
+	recorder.updateLimiterErr = nil
+	if err := controller.ExecuteSyncAction(context.Background(), action); err != nil {
+		t.Fatalf("second ExecuteSyncAction() error = %v", err)
+	}
+	_, _, users = controller.getSnapshotState()
+	if users == nil || len(*users) != 0 {
+		t.Fatalf("committed users after recovery = %#v, want non-nil empty list", users)
+	}
+
+	if err := controller.ExecuteSyncAction(context.Background(), action); err != nil {
+		t.Fatalf("third ExecuteSyncAction() error = %v", err)
+	}
+	if got, want := panel.requestHeaders(), []string{"", "", "empty-v1"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("If-None-Match headers = %#v, want %#v", got, want)
+	}
+}
+
+func TestSyncUsersPreservesStateOnInvalidResponse(t *testing.T) {
+	current := []api.UserInfo{{UID: 1, Email: "uuid-1@v2board.user", UUID: "uuid-1"}}
+	panel, server := newUserListPanel(t)
+	controller, _ := newUserListSyncController(t, server.URL, &current)
+	action := newSyncAction(syncActionTypeSyncUsers, syncActionSourcePolling, syncActionMetadata{Trigger: "invalid_response"})
+
+	panel.set("v1", `{"users":[{"id":1,"uuid":"uuid-1"}]}`)
+	if err := controller.ExecuteSyncAction(context.Background(), action); err != nil {
+		t.Fatalf("first ExecuteSyncAction() error = %v", err)
+	}
+
+	panel.set("bad", `{"users":null}`)
+	if err := controller.ExecuteSyncAction(context.Background(), action); err == nil {
+		t.Fatal("invalid ExecuteSyncAction() error = nil, want decode failure")
+	}
+	_, _, users := controller.getSnapshotState()
+	if users == nil || !reflect.DeepEqual(userUIDs(*users), []int{1}) {
+		t.Fatalf("committed users after invalid response = %#v, want [1]", users)
+	}
+
+	panel.set("v2", `{"users":[{"id":1,"uuid":"uuid-1"}]}`)
+	if err := controller.ExecuteSyncAction(context.Background(), action); err != nil {
+		t.Fatalf("recovery ExecuteSyncAction() error = %v", err)
+	}
+	if got, want := panel.requestHeaders(), []string{"", "v1", "v1"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("If-None-Match headers = %#v, want %#v", got, want)
+	}
 }
