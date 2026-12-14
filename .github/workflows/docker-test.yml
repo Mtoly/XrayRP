@@ -1,14 +1,16 @@
 name: Docker validation
 
-# Builds the Dockerfile on pull requests so a base-image or Dockerfile change is
-# actually built before merge. The release publishing workflow (docker.yml) is
-# untouched and remains the only path that publishes images.
+# Builds the Dockerfile on pull requests when the Dockerfile, this validation
+# workflow, or go.mod changes, so a base-image, toolchain, or dependency change
+# is actually built before merge. The release publishing workflow (docker.yml)
+# is untouched and remains the only path that publishes images.
 on:
   pull_request:
     branches:
       - master
     paths:
       - Dockerfile
+      - go.mod
       - .github/workflows/docker*.yml
 
 permissions:
