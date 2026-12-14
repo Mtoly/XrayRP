@@ -1,6 +1,6 @@
 module github.com/Mtoly/XrayRP
 
-go 1.27.4
+go 1.27.5
 
 require (
 	dario.cat/mergo v1.0.2
@@ -31,9 +31,9 @@ require (
 	github.com/spf13/viper v1.21.0
 	github.com/stretchr/testify v1.12.1
 	github.com/xtls/xray-core v1.260327.1-0.20261031132019-a4a3dff5b20c
-	golang.org/x/crypto v0.59.0
+	golang.org/x/crypto v0.60.0
 	golang.org/x/mod v0.43.0
-	golang.org/x/net v0.62.0
+	golang.org/x/net v0.64.0
 	golang.org/x/time v0.16.0
 	google.golang.org/protobuf v1.36.12
 )
