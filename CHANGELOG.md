@@ -2,6 +2,14 @@
 
 Notable user-facing, compatibility, security, performance, and operational changes are recorded here. Dates use `YYYY-MM-DD`. Internal test-only changes are included only when they alter the project's quality or release contract.
 
+## 0.9.19
+
+### Fixed
+
+- Updated the Docker builder from Go 1.27.4 to 1.27.5 to match `go.mod`. The version mismatch prevented the 0.9.18 Docker image from building. Pull requests that change `go.mod` now trigger a Docker build and smoke test ([#355](https://github.com/Mtoly/XrayRP/pull/355)).
+
+There are no application or configuration changes since [0.9.18](https://github.com/Mtoly/XrayRP/releases/tag/0.9.18). Users of the 0.9.18 binaries do not need to upgrade for this fix.
+
 ## 0.9.17
 
 ### Security
