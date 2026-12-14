@@ -1,8 +1,14 @@
 package controller_test
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
 	"net"
+	"strconv"
 	"testing"
+	"time"
 
 	"github.com/xtls/xray-core/app/dispatcher"
 	"github.com/xtls/xray-core/app/proxyman"
@@ -18,8 +24,9 @@ import (
 )
 
 type realCorePanelClient struct {
-	node  api.NodeInfo
-	users []api.UserInfo
+	node    api.NodeInfo
+	users   []api.UserInfo
+	userErr error
 }
 
 func (c *realCorePanelClient) Describe() api.ClientInfo {
@@ -30,6 +37,9 @@ func (c *realCorePanelClient) GetNodeInfo() (*api.NodeInfo, error) {
 	return &node, nil
 }
 func (c *realCorePanelClient) GetUserList() (*[]api.UserInfo, error) {
+	if c.userErr != nil {
+		return nil, c.userErr
+	}
 	users := append([]api.UserInfo(nil), c.users...)
 	return &users, nil
 }
@@ -75,6 +85,179 @@ func TestControllerRealCoreCanAddRemoveAndReAddSameNode(t *testing.T) {
 	}
 	if err := second.Close(); err != nil {
 		t.Fatalf("second Close() error = %v", err)
+	}
+}
+
+func TestControllerRealCoreSuspendsEmptyHTTPAndRecovers(t *testing.T) {
+	server := newRealControllerCore(t)
+	port := reserveLoopbackPort(t)
+	client := &realCorePanelClient{
+		node: api.NodeInfo{NodeType: "HTTP", NodeID: 902, Port: uint32(port), TransportProtocol: "tcp"},
+	}
+	config := &controller.Config{
+		ListenIP:       "127.0.0.1",
+		SendIP:         "0.0.0.0",
+		UpdatePeriodic: 3600,
+		DisableGetRule: true,
+	}
+	ctrl := controller.New(server, client, config, "test")
+	if err := ctrl.Start(); err != nil {
+		t.Fatalf("Start() with initial empty list error = %v", err)
+	}
+	defer func() {
+		if err := ctrl.Close(); err != nil {
+			t.Errorf("Close() error = %v", err)
+		}
+	}()
+	waitForLoopbackPort(t, port, false)
+
+	if err := ctrl.SyncUsersForTest(context.Background()); err != nil {
+		t.Fatalf("repeated empty sync error = %v", err)
+	}
+	waitForLoopbackPort(t, port, false)
+
+	client.users = []api.UserInfo{{UID: 1, Email: "http@example.test", UUID: "http-user"}}
+	if err := ctrl.SyncUsersForTest(context.Background()); err != nil {
+		t.Fatalf("recovery sync error = %v", err)
+	}
+	waitForLoopbackPort(t, port, true)
+
+	client.userErr = errors.New("panel unavailable")
+	if err := ctrl.SyncUsersForTest(context.Background()); err == nil {
+		t.Fatal("sync error while listening = nil, want failure")
+	}
+	waitForLoopbackPort(t, port, true)
+
+	client.userErr = nil
+	client.users = nil
+	if err := ctrl.SyncUsersForTest(context.Background()); err != nil {
+		t.Fatalf("empty sync error = %v", err)
+	}
+	waitForLoopbackPort(t, port, false)
+
+	client.userErr = errors.New("panel unavailable")
+	if err := ctrl.SyncUsersForTest(context.Background()); err == nil {
+		t.Fatal("sync error while suspended = nil, want failure")
+	}
+	waitForLoopbackPort(t, port, false)
+
+	client.userErr = nil
+	client.users = []api.UserInfo{{UID: 1, Email: "http@example.test", UUID: "http-user"}}
+	if err := ctrl.SyncUsersForTest(context.Background()); err != nil {
+		t.Fatalf("final recovery sync error = %v", err)
+	}
+	waitForLoopbackPort(t, port, true)
+}
+
+func TestControllerRealCoreSuspendsEmptySocksAndRecovers(t *testing.T) {
+	server := newRealControllerCore(t)
+	port := reserveLoopbackPort(t)
+	client := &realCorePanelClient{
+		node: api.NodeInfo{NodeType: "Socks", NodeID: 903, Port: uint32(port), TransportProtocol: "tcp"},
+	}
+	config := &controller.Config{
+		ListenIP:       "127.0.0.1",
+		SendIP:         "0.0.0.0",
+		UpdatePeriodic: 3600,
+		DisableGetRule: true,
+	}
+	ctrl := controller.New(server, client, config, "test")
+	if err := ctrl.Start(); err != nil {
+		t.Fatalf("Start() with initial empty list error = %v", err)
+	}
+	defer func() {
+		if err := ctrl.Close(); err != nil {
+			t.Errorf("Close() error = %v", err)
+		}
+	}()
+	waitForLoopbackPort(t, port, false)
+
+	if err := ctrl.SyncUsersForTest(context.Background()); err != nil {
+		t.Fatalf("repeated empty sync error = %v", err)
+	}
+	waitForLoopbackPort(t, port, false)
+
+	client.users = []api.UserInfo{{UID: 1, Email: "socks@example.test", UUID: "socks-user"}}
+	if err := ctrl.SyncUsersForTest(context.Background()); err != nil {
+		t.Fatalf("recovery sync error = %v", err)
+	}
+	waitForLoopbackPort(t, port, true)
+	if err := socks5PasswordAuth(port, "socks-user", "socks-user"); err != nil {
+		t.Fatalf("credential auth after recovery error = %v", err)
+	}
+	if err := socks5PasswordAuth(port, "wrong", "wrong"); err == nil {
+		t.Fatal("wrong credentials accepted")
+	}
+
+	client.users = nil
+	if err := ctrl.SyncUsersForTest(context.Background()); err != nil {
+		t.Fatalf("empty sync error = %v", err)
+	}
+	waitForLoopbackPort(t, port, false)
+
+	client.users = []api.UserInfo{{UID: 1, Email: "socks@example.test", UUID: "socks-user"}}
+	if err := ctrl.SyncUsersForTest(context.Background()); err != nil {
+		t.Fatalf("final recovery sync error = %v", err)
+	}
+	waitForLoopbackPort(t, port, true)
+	if err := socks5PasswordAuth(port, "socks-user", "socks-user"); err != nil {
+		t.Fatalf("credential auth after final recovery error = %v", err)
+	}
+}
+
+func socks5PasswordAuth(port int, username, password string) error {
+	conn, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), time.Second)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		return err
+	}
+	if _, err := conn.Write([]byte{5, 1, 2}); err != nil {
+		return err
+	}
+	var method [2]byte
+	if _, err := io.ReadFull(conn, method[:]); err != nil {
+		return err
+	}
+	if method[0] != 5 || method[1] != 2 {
+		return fmt.Errorf("socks method = %v, want password auth", method)
+	}
+	request := []byte{1, byte(len(username))}
+	request = append(request, username...)
+	request = append(request, byte(len(password)))
+	request = append(request, password...)
+	if _, err := conn.Write(request); err != nil {
+		return err
+	}
+	var reply [2]byte
+	if _, err := io.ReadFull(conn, reply[:]); err != nil {
+		return err
+	}
+	if reply[0] != 1 || reply[1] != 0 {
+		return fmt.Errorf("socks auth status = %v, want success", reply)
+	}
+	return nil
+}
+
+func waitForLoopbackPort(t *testing.T, port int, listening bool) {
+	t.Helper()
+	address := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		conn, err := net.DialTimeout("tcp", address, 100*time.Millisecond)
+		connected := err == nil
+		if conn != nil {
+			_ = conn.Close()
+		}
+		if connected == listening {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("port %d listening = %t, want %t", port, connected, listening)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 

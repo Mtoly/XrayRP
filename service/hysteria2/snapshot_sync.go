@@ -45,7 +45,7 @@ func (h *Hysteria2Service) syncSnapshotsContext(ctx context.Context, scope servi
 }
 
 func (h *Hysteria2Service) syncUserSnapshotContext(ctx context.Context) error {
-	users, err := api.GetUserListContext(ctx, h.apiClient)
+	users, commit, err := api.GetUserListContextWithCommit(ctx, h.apiClient)
 	if errors.Is(err, api.ErrUserNotModified) {
 		return nil
 	}
@@ -57,6 +57,9 @@ func (h *Hysteria2Service) syncUserSnapshotContext(ctx context.Context) error {
 	}
 	h.syncUsers(users)
 	service.RecordSnapshotSyncApplied(h.apiClient, service.SnapshotSyncUsers)
+	if commit != nil {
+		commit()
+	}
 	return nil
 }
 
