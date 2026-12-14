@@ -89,7 +89,7 @@ func (c *Controller) addInboundForSSPluginContext(ctx context.Context, node node
 
 func (c *Controller) rebuildInboundWithUsersWithSnapshotConfigContext(ctx context.Context, userInfo *[]api.UserInfo, snapshot *api.NodeSnapshot, tag string, config *Config) error {
 	// Remove the existing inbound first; an absent handler is expected on the
-	// first build and while an HTTP inbound is suspended.
+	// first build and while an HTTP or Socks inbound is suspended.
 	if err := c.removeInboundContext(ctx, tag); err != nil && !errors.Is(err, xraycommon.ErrNoClue) {
 		return err
 	}
@@ -97,8 +97,8 @@ func (c *Controller) rebuildInboundWithUsersWithSnapshotConfigContext(ctx contex
 		return err
 	}
 	listener := inboundViewFromSnapshot(snapshot).listener
-	if listener.nodeType == "HTTP" && userInfo != nil && len(*userInfo) == 0 {
-		c.logger.Printf("Suspended HTTP inbound %s: empty user list", tag)
+	if (listener.nodeType == "HTTP" || listener.nodeType == "Socks") && userInfo != nil && len(*userInfo) == 0 {
+		c.logger.Printf("Suspended %s inbound %s: empty user list", listener.nodeType, tag)
 		return nil
 	}
 	inboundConfig, err := buildInboundWithUsers(config, listener, tag, userInfo)
