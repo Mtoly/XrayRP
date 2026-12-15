@@ -64,6 +64,7 @@ type Controller struct {
 	deviceReportState              *deviceReportState
 	syncExecutionState             *syncExecutionState
 	health                         service.RuntimeHealthState
+	activeLinks                    *activeLinks
 	beforeUserMonitorLimiterUpdate func()
 	prepareRenewal                 prepareCertificateRenewalFunc
 	newPeriodicTask                periodicTaskFactory
@@ -124,6 +125,7 @@ func New(server *core.Instance, apiClient PanelClient, config *Config, panelType
 		startAt:    time.Now(),
 		logger:     logger,
 	}
+	controller.activeLinks = newActiveLinks()
 	controller.deviceReportState = newDeviceReportState()
 	controller.syncExecutionState = newSyncExecutionState()
 	controller.prepareRenewal = defaultControllerPrepareCertificateRenewal
