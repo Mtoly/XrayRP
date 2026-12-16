@@ -110,6 +110,7 @@ func (a *hyAuthenticator) authenticateLocal(host, auth string, logger *log.Entry
 	}
 	a.svc.sessions[sessionID] = &hySession{
 		credential: auth,
+		uid:        user.UID,
 		ip:         host,
 		local:      true,
 	}
@@ -189,6 +190,7 @@ func (a *hyAuthenticator) authenticateGlobal(host, auth string, admission global
 	}
 	a.svc.sessions[sessionID] = &hySession{
 		credential: auth,
+		uid:        current.UID,
 		ip:         host,
 		lease:      lease,
 	}

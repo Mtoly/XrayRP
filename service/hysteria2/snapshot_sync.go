@@ -60,6 +60,7 @@ func (h *Hysteria2Service) syncUserSnapshotContext(ctx context.Context) error {
 	if commit != nil {
 		commit()
 	}
+	h.applyCommittedUserRevocation(users)
 	return nil
 }
 
