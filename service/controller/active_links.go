@@ -105,6 +105,11 @@ func (l *activeLinks) apply(tag string, allowed, removed []string) int {
 		}
 	}
 	for _, user := range removed {
+		// A credential change shows up as Deleted+Added under the same runtime
+		// key; only a key absent from the committed set actually lost access.
+		if _, kept := next[user]; kept {
+			continue
+		}
 		gone[user] = struct{}{}
 	}
 	l.allowed[tag] = next
