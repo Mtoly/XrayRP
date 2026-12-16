@@ -209,28 +209,28 @@ func (c *Controller) addOutboundContext(ctx context.Context, config *core.Outbou
 	return nil
 }
 
-func (c *Controller) addUsersContext(ctx context.Context, users []*protocol.User, tag string) error {
+func (c *Controller) addUsersContext(ctx context.Context, users []*protocol.User, tag string) (int, error) {
 	handler, err := c.ibm.GetHandler(ctx, tag)
 	if err != nil {
-		return fmt.Errorf("no such inbound tag: %s", err)
+		return 0, fmt.Errorf("no such inbound tag: %s", err)
 	}
 	inboundInstance, ok := handler.(proxy.GetInbound)
 	if !ok {
-		return fmt.Errorf("handler %s has not implemented proxy.GetInbound", tag)
+		return 0, fmt.Errorf("handler %s has not implemented proxy.GetInbound", tag)
 	}
 
 	userManager, ok := inboundInstance.GetInbound().(proxy.UserManager)
 	if !ok {
-		return fmt.Errorf("handler %s has not implemented proxy.UserManager", tag)
+		return 0, fmt.Errorf("handler %s has not implemented proxy.UserManager", tag)
 	}
-	for _, item := range users {
+	for index, item := range users {
 		mUser, err := item.ToMemoryUser()
 		if err != nil {
-			return err
+			return index, err
 		}
 		err = userManager.AddUser(ctx, mUser)
 		if err != nil {
-			return err
+			return index, err
 		}
 		// Pre-register per-user traffic counters so core can increment them (downlink/uplink)
 		uName := "user>>>" + mUser.Email + ">>>traffic>>>uplink"
@@ -242,7 +242,7 @@ func (c *Controller) addUsersContext(ctx context.Context, users []*protocol.User
 			// no-op
 		}
 	}
-	return nil
+	return len(users), nil
 }
 
 func (c *Controller) removeUsersContext(ctx context.Context, users []string, tag string) error {

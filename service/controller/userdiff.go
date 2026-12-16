@@ -1,6 +1,10 @@
 package controller
 
-import "github.com/Mtoly/XrayRP/api"
+import (
+	"fmt"
+
+	"github.com/Mtoly/XrayRP/api"
+)
 
 type userListDiff struct {
 	Deleted        []api.UserInfo
@@ -12,6 +16,23 @@ type userListDiff struct {
 type userIdentityKey struct {
 	UID   int
 	Email string
+}
+
+// validateUniqueUserUIDs rejects a panel user list that maps two credentials
+// to the same runtime user key; applying it would make one row silently
+// replace the other.
+func validateUniqueUserUIDs(users *[]api.UserInfo) error {
+	if users == nil {
+		return nil
+	}
+	seen := make(map[int]struct{}, len(*users))
+	for _, user := range *users {
+		if _, exists := seen[user.UID]; exists {
+			return fmt.Errorf("controller: duplicate UID %d in panel user list", user.UID)
+		}
+		seen[user.UID] = struct{}{}
+	}
+	return nil
 }
 
 func diffUserList(oldUsers, newUsers *[]api.UserInfo) userListDiff {
