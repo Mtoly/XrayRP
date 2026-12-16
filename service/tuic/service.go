@@ -456,7 +456,9 @@ func (s *TuicService) CloseContext(parent context.Context) error {
 	s.ipLastActive = make(map[string]map[string]time.Time)
 	s.connections = nil
 	s.authUsers = nil
-	s.rateLimiters = nil
+	s.rateSlots = nil
+	s.uidCredentials = nil
+	s.liveConns = nil
 	s.mu.Unlock()
 	s.lifecycleMu.Unlock()
 	// The runtime is fully stopped, so no new connection can acquire a lease.

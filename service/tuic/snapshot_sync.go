@@ -66,6 +66,7 @@ func (s *TuicService) syncUserSnapshotContext(ctx context.Context) error {
 	if commit != nil {
 		commit()
 	}
+	s.applyCommittedUserRevocation(users)
 	return nil
 }
 

@@ -160,13 +160,13 @@ func TestDeviceAdmissionUserSyncCommitAndFailure(t *testing.T) {
 	if err := svc.syncUsers(&empty); err != nil {
 		t.Fatal(err)
 	}
-	svc.recordTraffic("user", 1, 0, "192.0.2.2")
+	svc.recordTraffic(17, 1, 0, "192.0.2.2")
 	_, online, _ := svc.collectUsage()
 	if len(online) != 0 {
 		t.Fatal("removed user reported online")
 	}
 	_ = next.Close()
-	svc.recordTraffic("user", 1, 0, "192.0.2.2")
+	svc.recordTraffic(17, 1, 0, "192.0.2.2")
 	if len(svc.connections) != 0 || len(svc.onlineIPs) != 0 {
 		t.Fatal("late traffic recreated released device state")
 	}

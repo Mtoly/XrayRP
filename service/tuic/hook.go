@@ -23,14 +23,24 @@ type connCounter struct {
 	host      string
 	svc       *TuicService
 	user      string
+	uid       int
 	blocked   bool
 	ctx       context.Context
-	limiter   *rate.Limiter
+	rate      *userRate
 	device    *deviceConnections
 	lease     globalLease
 	closeOnce sync.Once
 	closeErr  error
 }
+
+func (c *connCounter) limiter() *rate.Limiter {
+	if c.rate == nil {
+		return nil
+	}
+	return c.rate.load()
+}
+
+func (c *connCounter) revocationUID() int { return c.uid }
 
 func (c *connCounter) Read(p []byte) (int, error) {
 	if c.blocked {
@@ -39,10 +49,10 @@ func (c *connCounter) Read(p []byte) (int, error) {
 	n, readErr := c.Conn.Read(p)
 	if n > 0 {
 		if c.svc != nil {
-			c.svc.recordTraffic(c.user, uint64(n), 0, c.host)
+			c.svc.recordTraffic(c.uid, uint64(n), 0, c.host)
 		}
-		if c.limiter != nil {
-			if limitErr := commonlimiter.WaitN(admissionContext(c.ctx), c.limiter, uint64(n)); limitErr != nil {
+		if limiter := c.limiter(); limiter != nil {
+			if limitErr := commonlimiter.WaitN(admissionContext(c.ctx), limiter, uint64(n)); limitErr != nil {
 				return 0, errors.Join(limitErr, readErr, c.Close())
 			}
 		}
@@ -54,15 +64,15 @@ func (c *connCounter) Write(p []byte) (int, error) {
 	if c.blocked {
 		return 0, io.EOF
 	}
-	if len(p) > 0 && c.limiter != nil {
-		if err := commonlimiter.WaitN(admissionContext(c.ctx), c.limiter, uint64(len(p))); err != nil {
+	if limiter := c.limiter(); limiter != nil && len(p) > 0 {
+		if err := commonlimiter.WaitN(admissionContext(c.ctx), limiter, uint64(len(p))); err != nil {
 			return 0, errors.Join(err, c.Close())
 		}
 	}
 	n, writeErr := c.Conn.Write(p)
 	if n > 0 {
 		if c.svc != nil {
-			c.svc.recordTraffic(c.user, 0, uint64(n), c.host)
+			c.svc.recordTraffic(c.uid, 0, uint64(n), c.host)
 		}
 	}
 	return n, writeErr
@@ -70,6 +80,9 @@ func (c *connCounter) Write(p []byte) (int, error) {
 
 func (c *connCounter) Close() error {
 	c.closeOnce.Do(func() {
+		if c.svc != nil {
+			c.svc.unregisterLiveConn(c)
+		}
 		c.closeErr = c.Conn.Close()
 		if c.svc != nil {
 			c.svc.releaseConnection(c.user, c.host, c.device)
@@ -85,15 +98,25 @@ type packetConnCounter struct {
 	N.PacketConn
 	svc       *TuicService
 	user      string
+	uid       int
 	host      string
 	blocked   bool
 	ctx       context.Context
-	limiter   *rate.Limiter
+	rate      *userRate
 	device    *deviceConnections
 	lease     globalLease
 	closeOnce sync.Once
 	closeErr  error
 }
+
+func (c *packetConnCounter) limiter() *rate.Limiter {
+	if c.rate == nil {
+		return nil
+	}
+	return c.rate.load()
+}
+
+func (c *packetConnCounter) revocationUID() int { return c.uid }
 
 func (c *packetConnCounter) ReadPacket(buffer *buf.Buffer) (M.Socksaddr, error) {
 	if c.blocked {
@@ -102,12 +125,13 @@ func (c *packetConnCounter) ReadPacket(buffer *buf.Buffer) (M.Socksaddr, error) 
 	destination, readErr := c.PacketConn.ReadPacket(buffer)
 	size := buffer.Len()
 	if size > 0 && c.svc != nil {
-		c.svc.recordTraffic(c.user, uint64(size), 0, c.host)
+		c.svc.recordTraffic(c.uid, uint64(size), 0, c.host)
 	}
-	if size == 0 || c.limiter == nil {
+	limiter := c.limiter()
+	if size == 0 || limiter == nil {
 		return destination, readErr
 	}
-	if limitErr := commonlimiter.WaitN(admissionContext(c.ctx), c.limiter, uint64(size)); limitErr != nil {
+	if limitErr := commonlimiter.WaitN(admissionContext(c.ctx), limiter, uint64(size)); limitErr != nil {
 		buffer.Reset()
 		return M.Socksaddr{}, errors.Join(limitErr, readErr, c.Close())
 	}
@@ -118,8 +142,8 @@ func (c *packetConnCounter) WritePacket(buffer *buf.Buffer, destination M.Socksa
 	if c.blocked {
 		return io.EOF
 	}
-	if buffer.Len() > 0 && c.limiter != nil {
-		if err := commonlimiter.WaitN(admissionContext(c.ctx), c.limiter, uint64(buffer.Len())); err != nil {
+	if limiter := c.limiter(); limiter != nil && buffer.Len() > 0 {
+		if err := commonlimiter.WaitN(admissionContext(c.ctx), limiter, uint64(buffer.Len())); err != nil {
 			return errors.Join(err, c.Close())
 		}
 	}
@@ -128,13 +152,16 @@ func (c *packetConnCounter) WritePacket(buffer *buf.Buffer, destination M.Socksa
 		return err
 	}
 	if size > 0 && c.svc != nil {
-		c.svc.recordTraffic(c.user, 0, uint64(size), c.host)
+		c.svc.recordTraffic(c.uid, 0, uint64(size), c.host)
 	}
 	return nil
 }
 
 func (c *packetConnCounter) Close() error {
 	c.closeOnce.Do(func() {
+		if c.svc != nil {
+			c.svc.unregisterLiveConn(c)
+		}
 		c.closeErr = c.PacketConn.Close()
 		if c.svc != nil {
 			c.svc.releaseConnection(c.user, c.host, c.device)
@@ -231,20 +258,26 @@ func (t *tuicTracker) RoutedConnection(ctx context.Context, conn net.Conn, m ada
 		blocked = !admitted
 	}
 
-	// Attach per-user rate limiter if configured.
-	var limiter *rate.Limiter
-	t.svc.mu.RLock()
-	if t.svc.rateLimiters != nil {
-		limiter = t.svc.rateLimiters[m.User]
+	// Attach the UID's shared limiter slot so rotation and node limit changes
+	// reach this stream without a per-read user lookup.
+	var rateSlot *userRate
+	if ok {
+		t.svc.mu.RLock()
+		rateSlot = t.svc.rateSlots[userRec.UID]
+		t.svc.mu.RUnlock()
 	}
-	t.svc.mu.RUnlock()
 
 	if blocked {
 		_ = conn.Close()
-		return &connCounter{Conn: conn, svc: t.svc, user: m.User, blocked: true, ctx: ctx, limiter: limiter}
+		return &connCounter{Conn: conn, svc: t.svc, user: m.User, uid: userRec.UID, blocked: true, ctx: ctx, rate: rateSlot}
 	}
 
-	return &connCounter{Conn: conn, svc: t.svc, user: m.User, host: admissionHost(remote), device: device, lease: lease, ctx: ctx, limiter: limiter}
+	counter := &connCounter{Conn: conn, svc: t.svc, user: m.User, uid: userRec.UID, host: admissionHost(remote), device: device, lease: lease, ctx: ctx, rate: rateSlot}
+	if !t.svc.registerLiveConn(counter, m.User, userRec.UID) {
+		_ = counter.Close()
+		return &connCounter{Conn: conn, svc: t.svc, user: m.User, uid: userRec.UID, blocked: true, ctx: ctx, rate: rateSlot}
+	}
+	return counter
 }
 
 func (t *tuicTracker) RoutedPacketConnection(ctx context.Context, conn N.PacketConn, m adapter.InboundContext, _ adapter.Rule, _ adapter.Outbound) N.PacketConn {
@@ -321,19 +354,24 @@ func (t *tuicTracker) RoutedPacketConnection(ctx context.Context, conn N.PacketC
 		blocked = !admitted
 	}
 
-	var limiter *rate.Limiter
-	t.svc.mu.RLock()
-	if t.svc.rateLimiters != nil {
-		limiter = t.svc.rateLimiters[m.User]
+	var rateSlot *userRate
+	if ok {
+		t.svc.mu.RLock()
+		rateSlot = t.svc.rateSlots[userRec.UID]
+		t.svc.mu.RUnlock()
 	}
-	t.svc.mu.RUnlock()
 
 	if blocked {
 		_ = conn.Close()
-		return &packetConnCounter{PacketConn: conn, svc: t.svc, user: m.User, host: host, blocked: true, ctx: ctx, limiter: limiter}
+		return &packetConnCounter{PacketConn: conn, svc: t.svc, user: m.User, uid: userRec.UID, host: host, blocked: true, ctx: ctx, rate: rateSlot}
 	}
 
-	return &packetConnCounter{PacketConn: conn, svc: t.svc, user: m.User, host: admissionHost(remote), device: device, lease: lease, ctx: ctx, limiter: limiter}
+	counter := &packetConnCounter{PacketConn: conn, svc: t.svc, user: m.User, uid: userRec.UID, host: admissionHost(remote), device: device, lease: lease, ctx: ctx, rate: rateSlot}
+	if !t.svc.registerLiveConn(counter, m.User, userRec.UID) {
+		_ = counter.Close()
+		return &packetConnCounter{PacketConn: conn, svc: t.svc, user: m.User, uid: userRec.UID, host: host, blocked: true, ctx: ctx, rate: rateSlot}
+	}
+	return counter
 }
 
 func admissionContext(ctx context.Context) context.Context {

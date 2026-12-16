@@ -10,7 +10,6 @@ import (
 	"github.com/Mtoly/XrayRP/api"
 	commonlimiter "github.com/Mtoly/XrayRP/common/limiter"
 	"github.com/Mtoly/XrayRP/service/controller"
-	"golang.org/x/time/rate"
 )
 
 type fakeAdmissionAcquire struct {
@@ -128,7 +127,7 @@ func globalAdmissionTestService(t *testing.T, admission globalAdmission, limits 
 	svc.traffic = make(map[string]*userTraffic)
 	svc.onlineIPs = make(map[string]map[string]struct{})
 	svc.ipLastActive = make(map[string]map[string]time.Time)
-	svc.rateLimiters = make(map[string]*rate.Limiter)
+	svc.rateSlots = make(map[int]*userRate)
 	for key, limit := range limits {
 		svc.users[key] = userRecord{UID: 17, DeviceLimit: limit}
 	}
@@ -463,7 +462,6 @@ func TestGlobalAdmissionAbortsWhenPolicyChangesDuringAcquire(t *testing.T) {
 			traffic:      make(map[string]*userTraffic),
 			onlineIPs:    make(map[string]map[string]struct{}),
 			ipLastActive: make(map[string]map[string]time.Time),
-			rateLimiters: make(map[string]*rate.Limiter),
 		})
 		svc.mu.Unlock()
 	}

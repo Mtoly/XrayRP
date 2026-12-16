@@ -23,6 +23,7 @@ func TestTrafficAccountingSaturatesAtMaxInt64(t *testing.T) {
 		},
 		svc:  service,
 		user: "user",
+		uid:  17,
 		ctx:  context.Background(),
 	}
 	if _, err := readCounter.Read(make([]byte, 2)); err != nil {
@@ -35,6 +36,7 @@ func TestTrafficAccountingSaturatesAtMaxInt64(t *testing.T) {
 		},
 		svc:  service,
 		user: "user",
+		uid:  17,
 		ctx:  context.Background(),
 	}
 	if _, err := writeCounter.Write([]byte{1, 2}); err != nil {
@@ -60,6 +62,7 @@ func TestCollectAndRestorePreserveNewTraffic(t *testing.T) {
 		},
 		svc:  service,
 		user: "user",
+		uid:  17,
 		ctx:  context.Background(),
 	}
 	if _, err := counter.Write([]byte{1}); err != nil {
@@ -107,6 +110,7 @@ func TestPacketConnCounterAccountsTrafficAndOnlineIP(t *testing.T) {
 		PacketConn: connection,
 		svc:        service,
 		user:       "user",
+		uid:        17,
 		host:       host,
 		device:     device,
 		lease:      lease,
