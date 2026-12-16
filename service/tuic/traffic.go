@@ -77,8 +77,8 @@ func (s *TuicService) cloneCandidateUserState() userState {
 	state := userState{
 		users:        make(map[string]userRecord, len(s.users)),
 		traffic:      make(map[string]*userTraffic, len(s.traffic)),
-		onlineIPs:    make(map[string]map[string]struct{}, len(s.onlineIPs)),
-		ipLastActive: make(map[string]map[string]time.Time, len(s.ipLastActive)),
+		onlineIPs:    make(map[int]map[string]struct{}, len(s.onlineIPs)),
+		ipLastActive: make(map[int]map[string]time.Time, len(s.ipLastActive)),
 		authUsers:    append([]option.TUICUser(nil), s.authUsers...),
 	}
 	for key, user := range s.users {
@@ -120,10 +120,10 @@ func reconcileUserState(userInfo []api.UserInfo, nodeLimit uint64, state userSta
 		state.traffic = make(map[string]*userTraffic)
 	}
 	if state.onlineIPs == nil {
-		state.onlineIPs = make(map[string]map[string]struct{})
+		state.onlineIPs = make(map[int]map[string]struct{})
 	}
 	if state.ipLastActive == nil {
-		state.ipLastActive = make(map[string]map[string]time.Time)
+		state.ipLastActive = make(map[int]map[string]time.Time)
 	}
 
 	newUsers := make(map[string]userRecord, len(userInfo))
@@ -243,9 +243,10 @@ func (s *TuicService) recordTraffic(uid int, up, down uint64, host string) {
 	t.Download = trafficstats.Add(t.Download, down)
 
 	// Admission owns online membership. Late traffic must not recreate an IP
-	// after its last connection released the reservation.
-	if _, ok := s.onlineIPs[key][host]; ok {
-		s.ipLastActive[key][host] = time.Now()
+	// after its last connection released the reservation. Device state is
+	// keyed by UID so a credential rotation keeps one shared quota.
+	if _, ok := s.onlineIPs[uid][host]; ok {
+		s.ipLastActive[uid][host] = time.Now()
 	}
 }
 
@@ -330,12 +331,16 @@ func (s *TuicService) allowConnection(ctx context.Context, uuid, ip string) (*de
 	user, known := s.users[uuid]
 	admission := s.globalAdmission
 	generation := s.policyGeneration
-	existing := s.connections[uuid][host]
+	var existing *deviceConnections
+	if known {
+		existing = s.connections[user.UID][host]
+	}
 	s.mu.RUnlock()
 
 	if !known {
 		return nil, nil, false
 	}
+	uid := user.UID
 
 	// A live reservation for this user and IP already holds the local slot.
 	// Reusing it is local-only; in Redis mode each connection owns its own
@@ -343,14 +348,14 @@ func (s *TuicService) allowConnection(ctx context.Context, uuid, ip string) (*de
 	if existing != nil && admission == nil {
 		s.mu.Lock()
 		current, stillKnown := s.users[uuid]
-		device := s.connections[uuid][host]
+		device := s.connections[uid][host]
 		if !stillKnown || current != user || device != existing || s.globalAdmission != admission || s.policyGeneration != generation {
 			s.mu.Unlock()
 			return nil, nil, false
 		}
 		device.count++
-		s.onlineIPs[uuid][host] = struct{}{}
-		s.ipLastActive[uuid][host] = time.Now()
+		s.onlineIPs[uid][host] = struct{}{}
+		s.ipLastActive[uid][host] = time.Now()
 		s.mu.Unlock()
 		return device, nil, true
 	}
@@ -381,7 +386,7 @@ func (s *TuicService) allowConnection(ctx context.Context, uuid, ip string) (*de
 	// applied in local-only mode. Online/reporting state is preserved either
 	// way.
 	if admission == nil && current.DeviceLimit > 0 {
-		if _, exists := s.onlineIPs[uuid][host]; !exists && len(s.onlineIPs[uuid]) >= current.DeviceLimit {
+		if _, exists := s.onlineIPs[uid][host]; !exists && len(s.onlineIPs[uid]) >= current.DeviceLimit {
 			s.mu.Unlock()
 			s.logger.WithFields(log.Fields{
 				"uid":         current.UID,
@@ -393,35 +398,35 @@ func (s *TuicService) allowConnection(ctx context.Context, uuid, ip string) (*de
 	}
 
 	if s.onlineIPs == nil {
-		s.onlineIPs = make(map[string]map[string]struct{})
+		s.onlineIPs = make(map[int]map[string]struct{})
 	}
-	ips, ok := s.onlineIPs[uuid]
+	ips, ok := s.onlineIPs[uid]
 	if !ok {
 		ips = make(map[string]struct{})
-		s.onlineIPs[uuid] = ips
+		s.onlineIPs[uid] = ips
 	}
 	ips[host] = struct{}{}
 
 	if s.ipLastActive == nil {
-		s.ipLastActive = make(map[string]map[string]time.Time)
+		s.ipLastActive = make(map[int]map[string]time.Time)
 	}
-	activeMap, ok := s.ipLastActive[uuid]
+	activeMap, ok := s.ipLastActive[uid]
 	if !ok {
 		activeMap = make(map[string]time.Time)
-		s.ipLastActive[uuid] = activeMap
+		s.ipLastActive[uid] = activeMap
 	}
 	activeMap[host] = time.Now()
 
 	if s.connections == nil {
-		s.connections = make(map[string]map[string]*deviceConnections)
+		s.connections = make(map[int]map[string]*deviceConnections)
 	}
-	if s.connections[uuid] == nil {
-		s.connections[uuid] = make(map[string]*deviceConnections)
+	if s.connections[uid] == nil {
+		s.connections[uid] = make(map[string]*deviceConnections)
 	}
-	device := s.connections[uuid][host]
+	device := s.connections[uid][host]
 	if device == nil {
 		device = &deviceConnections{}
-		s.connections[uuid][host] = device
+		s.connections[uid][host] = device
 	}
 	device.count++
 	s.mu.Unlock()
@@ -432,7 +437,7 @@ func (s *TuicService) allowConnection(ctx context.Context, uuid, ip string) (*de
 				"uid":    user.UID,
 				"remote": ip,
 			}).Warn("TUIC global device admission commit failed, rejecting connection")
-			s.releaseConnection(uuid, host, device)
+			s.releaseConnection(uid, host, device)
 			_ = closeGlobalLease(lease)
 			return nil, nil, false
 		}
@@ -469,9 +474,11 @@ func (s *TuicService) collectUsage() ([]api.UserTraffic, []api.OnlineUser, map[s
 	}
 
 	// Reporting observes admission state without consuming connection ownership.
+	// Device state is keyed by UID, so rotation and mixed credentials report
+	// each online device exactly once.
 	var online []api.OnlineUser
-	for uuid, ipSet := range s.onlineIPs {
-		user, ok := s.users[uuid]
+	for uid, ipSet := range s.onlineIPs {
+		user, ok := s.users[s.uidCredentials[uid]]
 		if !ok {
 			continue
 		}

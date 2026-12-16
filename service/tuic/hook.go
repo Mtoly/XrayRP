@@ -85,7 +85,7 @@ func (c *connCounter) Close() error {
 		}
 		c.closeErr = c.Conn.Close()
 		if c.svc != nil {
-			c.svc.releaseConnection(c.user, c.host, c.device)
+			c.svc.releaseConnection(c.uid, c.host, c.device)
 		}
 		if leaseErr := closeGlobalLease(c.lease); leaseErr != nil && c.svc != nil && c.svc.logger != nil {
 			c.svc.logger.WithField("uid", c.user).Warn("failed to stop global device lease renewal")
@@ -164,7 +164,7 @@ func (c *packetConnCounter) Close() error {
 		}
 		c.closeErr = c.PacketConn.Close()
 		if c.svc != nil {
-			c.svc.releaseConnection(c.user, c.host, c.device)
+			c.svc.releaseConnection(c.uid, c.host, c.device)
 		}
 		if leaseErr := closeGlobalLease(c.lease); leaseErr != nil && c.svc != nil && c.svc.logger != nil {
 			c.svc.logger.WithField("uid", c.user).Warn("failed to stop global device lease renewal")

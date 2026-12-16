@@ -73,8 +73,8 @@ func BenchmarkTrafficAccountingIsolated5000Users(b *testing.B) {
 func benchmarkTrafficService(userCount int) (*TuicService, []string) {
 	service := &TuicService{
 		traffic:        make(map[string]*userTraffic, userCount),
-		onlineIPs:      make(map[string]map[string]struct{}, userCount),
-		ipLastActive:   make(map[string]map[string]time.Time, userCount),
+		onlineIPs:      make(map[int]map[string]struct{}, userCount),
+		ipLastActive:   make(map[int]map[string]time.Time, userCount),
 		uidCredentials: make(map[int]string, userCount),
 	}
 	userKeys := make([]string, userCount)
@@ -83,8 +83,8 @@ func benchmarkTrafficService(userCount int) (*TuicService, []string) {
 		userKeys[i] = key
 		service.uidCredentials[i] = key
 		service.traffic[key] = &userTraffic{}
-		service.onlineIPs[key] = map[string]struct{}{"192.0.2.1": {}}
-		service.ipLastActive[key] = map[string]time.Time{"192.0.2.1": time.Unix(1, 0)}
+		service.onlineIPs[i] = map[string]struct{}{"192.0.2.1": {}}
+		service.ipLastActive[i] = map[string]time.Time{"192.0.2.1": time.Unix(1, 0)}
 	}
 	return service, userKeys
 }

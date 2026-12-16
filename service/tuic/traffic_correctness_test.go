@@ -130,7 +130,7 @@ func TestPacketConnCounterAccountsTrafficAndOnlineIP(t *testing.T) {
 
 	service.mu.RLock()
 	traffic := *service.traffic["user"]
-	_, online := service.onlineIPs["user"][host]
+	_, online := service.onlineIPs[17][host]
 	service.mu.RUnlock()
 	if traffic.Upload != 2 || traffic.Download != 4 || !online {
 		t.Fatalf("packet traffic = %#v online=%v, want upload=2 download=4 online=true", traffic, online)

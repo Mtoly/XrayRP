@@ -77,6 +77,7 @@ func TestLimiterFailureUsesWrapperCloseCleanup(t *testing.T) {
 			Conn:   connection,
 			svc:    service,
 			user:   "user",
+			uid:    17,
 			host:   host,
 			device: device,
 			lease:  lease,
@@ -97,6 +98,7 @@ func TestLimiterFailureUsesWrapperCloseCleanup(t *testing.T) {
 			PacketConn: &limiterTestPacketConn{},
 			svc:        service,
 			user:       "user",
+			uid:        17,
 			host:       host,
 			device:     device,
 			lease:      lease,
@@ -138,7 +140,7 @@ func TestConnCounterHonorsCanceledAdmissionContext(t *testing.T) {
 func TestTrackerAppliesDeviceAdmissionBeforeTraffic(t *testing.T) {
 	service := limiterTestService()
 	service.users["user"] = userRecord{UID: 17, DeviceLimit: 1}
-	service.onlineIPs["user"] = map[string]struct{}{"192.0.2.1": {}}
+	service.onlineIPs[17] = map[string]struct{}{"192.0.2.1": {}}
 	connection := &limiterTestConn{}
 
 	tracked := (&tuicTracker{svc: service}).RoutedConnection(
@@ -280,8 +282,8 @@ func limiterTestService() *TuicService {
 	service.users = map[string]userRecord{"user": {UID: 17}}
 	service.uidCredentials = map[int]string{17: "user"}
 	service.traffic = make(map[string]*userTraffic)
-	service.onlineIPs = make(map[string]map[string]struct{})
-	service.ipLastActive = make(map[string]map[string]time.Time)
+	service.onlineIPs = make(map[int]map[string]struct{})
+	service.ipLastActive = make(map[int]map[string]time.Time)
 	service.rateSlots = make(map[int]*userRate)
 	return service
 }
@@ -295,8 +297,8 @@ func testUserRate(limiter *rate.Limiter) *userRate {
 func assertLimiterCloseCleanup(t *testing.T, service *TuicService, host string) {
 	t.Helper()
 	service.mu.RLock()
-	_, online := service.onlineIPs["user"][host]
-	_, active := service.ipLastActive["user"][host]
+	_, online := service.onlineIPs[17][host]
+	_, active := service.ipLastActive[17][host]
 	service.mu.RUnlock()
 	if online || active {
 		t.Fatalf("limiter failure retained device state: online=%v active=%v", online, active)

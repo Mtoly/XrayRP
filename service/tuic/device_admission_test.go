@@ -182,7 +182,7 @@ func TestDeviceAdmissionRuntimeCloseRetainsOwnershipUntilSuccess(t *testing.T) {
 	if err := svc.Close(); !errors.Is(err, fake.closeErr) {
 		t.Fatalf("Close() = %v", err)
 	}
-	if len(svc.connections["user"]) != 1 {
+	if len(svc.connections[17]) != 1 {
 		t.Fatal("failed runtime close discarded connection ownership")
 	}
 	fake.closeErr = nil

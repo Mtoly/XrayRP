@@ -115,15 +115,15 @@ type TuicService struct {
 	rules *rule.Manager
 
 	mu             sync.RWMutex
-	connections    map[string]map[string]*deviceConnections // live connection ownership, not a candidate snapshot
-	users          map[string]userRecord                    // authKey -> user
-	traffic        map[string]*userTraffic                  // authKey -> counters
-	onlineIPs      map[string]map[string]struct{}           // authKey -> set of IPs
-	ipLastActive   map[string]map[string]time.Time          // authKey -> ip -> last active time
-	authUsers      []option.TUICUser                        // users for sing-box TUIC authentication
-	rateSlots      map[int]*userRate                        // uid -> shared speed limiter slot
-	uidCredentials map[int]string                           // uid -> current credential key
-	liveConns      map[revocableConn]struct{}               // admitted wrappers awaiting revocation
+	connections    map[int]map[string]*deviceConnections // uid -> host -> live connection ownership, not a candidate snapshot
+	users          map[string]userRecord                 // authKey -> user
+	traffic        map[string]*userTraffic               // authKey -> counters
+	onlineIPs      map[int]map[string]struct{}           // uid -> set of IPs
+	ipLastActive   map[int]map[string]time.Time          // uid -> ip -> last active time
+	authUsers      []option.TUICUser                     // users for sing-box TUIC authentication
+	rateSlots      map[int]*userRate                     // uid -> shared speed limiter slot
+	uidCredentials map[int]string                        // uid -> current credential key
+	liveConns      map[revocableConn]struct{}            // admitted wrappers awaiting revocation
 	// policyGeneration changes whenever the published user policy snapshot is
 	// replaced. Admission revalidates it after the Redis round trip so a
 	// reservation is never committed against a superseded policy view.
@@ -149,8 +149,8 @@ type userRecord struct {
 type userState struct {
 	users        map[string]userRecord
 	traffic      map[string]*userTraffic
-	onlineIPs    map[string]map[string]struct{}
-	ipLastActive map[string]map[string]time.Time
+	onlineIPs    map[int]map[string]struct{}
+	ipLastActive map[int]map[string]time.Time
 	authUsers    []option.TUICUser
 	limits       map[int]uint64 // uid -> effective speed limit in bytes/s, 0 = unlimited
 }

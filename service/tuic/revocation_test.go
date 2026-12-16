@@ -95,7 +95,7 @@ func TestTUICRemovalClosesEstablishedStreamsAndAssociations(t *testing.T) {
 		t.Fatalf("other user's stream write error = %v", err)
 	}
 	svc.mu.RLock()
-	_, stillReserved := svc.connections["uuid-a"]
+	_, stillReserved := svc.connections[101]
 	svc.mu.RUnlock()
 	if stillReserved {
 		t.Fatal("device reservation for removed user was not released")
