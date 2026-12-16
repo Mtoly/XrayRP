@@ -56,6 +56,29 @@ func TestActiveLinksClosesOnlyRemovedUser(t *testing.T) {
 	}
 }
 
+func TestActiveLinksKeepsRotatedUser(t *testing.T) {
+	links := newActiveLinks()
+	link, reader, writer := newRecordedLink()
+	if !links.track("node", "node|1", link, nil) {
+		t.Fatal("fresh node must admit tracked users before the first commit")
+	}
+	links.apply("node", []string{"node|1", "node|2"}, nil)
+
+	// The panel reports a credential change as Deleted+Added under the same
+	// runtime key, so the old key is named as removed while still allowed.
+	if closed := links.apply("node", []string{"node|1", "node|2"}, []string{"node|1"}); closed != 0 {
+		t.Fatalf("closed links = %d, want 0 for a credential rotation", closed)
+	}
+	if reader.closed || reader.interrupted || writer.closed {
+		t.Fatal("rotated user's live link must stay untouched")
+	}
+	// The rotated user stays admitted for new links as well.
+	fresh, _, _ := newRecordedLink()
+	if !links.track("node", "node|1", fresh, nil) {
+		t.Fatal("rotated user must stay admitted for new links")
+	}
+}
+
 func TestActiveLinksUntrackForgetsFinishedLink(t *testing.T) {
 	links := newActiveLinks()
 	link, reader, writer := newRecordedLink()
