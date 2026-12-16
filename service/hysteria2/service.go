@@ -359,6 +359,12 @@ func (h *Hysteria2Service) StartContext(parent context.Context) (err error) {
 	h.ipLastActive = startupUsers.ipLastActive
 	h.rateLimiters = startupUsers.rateLimiters
 	h.sessions = make(map[string]*hySession)
+	h.committedUIDs = make(map[int]struct{}, len(startupUsers.users))
+	for _, user := range startupUsers.users {
+		h.committedUIDs[user.UID] = struct{}{}
+	}
+	h.uidCredentials = buildUIDCredentials(startupUsers.users)
+	h.tracedStreams = make(map[server.HyStream]string)
 	h.globalAdmission = admission
 	h.userGeneration++
 	admissionCommitted = true

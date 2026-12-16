@@ -195,6 +195,21 @@ type Hysteria2Service struct {
 	// audit marks and disconnects stay scoped to that connection.
 	sessions map[string]*hySession
 
+	// committedUIDs is the UID set of the last user list that was committed to
+	// the runtime. A nil map means no list has been committed yet; revocation
+	// stays disabled until the first successful commit.
+	committedUIDs map[int]struct{}
+
+	// uidCredentials indexes each admitted UID to the credential key that owns
+	// its current traffic counter and limiter. Sessions opened with a
+	// credential that later rotated out resolve their usage through this index.
+	uidCredentials map[int]string
+
+	// tracedStreams maps every live core stream to the session id that opened
+	// it so revocation can close streams of removed users. The core registers
+	// each stream once and unregisters it when the handler returns.
+	tracedStreams map[server.HyStream]string
+
 	// globalAdmission is the shared Redis-backed manager when global device
 	// limiting is enabled. It is nil in local-only mode.
 	globalAdmission  globalAdmission

@@ -1,12 +1,17 @@
 package hysteria2
 
-import "time"
+import (
+	"time"
+
+	"github.com/apernet/hysteria/core/v2/server"
+)
 
 // hySession ties one authenticated Hysteria2 connection to the credential it
 // used and any global lease it owns. The core uses the opaque id for every
 // later callback, keeping audit marks and leases scoped to one connection.
 type hySession struct {
 	credential string
+	uid        int
 	ip         string
 	lease      globalLease
 	local      bool
@@ -149,6 +154,7 @@ func (h *Hysteria2Service) takeSessions() ([]globalLease, globalAdmission) {
 	}
 	admission := h.globalAdmission
 	h.sessions = make(map[string]*hySession)
+	h.tracedStreams = make(map[server.HyStream]string)
 	h.globalAdmission = nil
 	return leases, admission
 }
