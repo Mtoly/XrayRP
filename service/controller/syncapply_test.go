@@ -310,9 +310,9 @@ func newTestSyncApplyController(apiClient PanelClient) (*Controller, *syncApplyR
 				recorder.activeRuntimes[tag] = cloneRecordedNodeInfo(nodeInfo)
 				return nil
 			},
-			addUsers: func(users *[]api.UserInfo, _ *api.NodeInfo, tag string, _ *Config) error {
+			addUsers: func(users *[]api.UserInfo, _ *api.NodeInfo, tag string, _ *Config) (int, error) {
 				recorder.recordAddNewUser(tag, users)
-				return nil
+				return len(*users), nil
 			},
 			removeUsers: func(users []string, _ string) error {
 				copied := append([]string(nil), users...)
@@ -879,12 +879,12 @@ func TestSyncApply_CertOnlyUserReadinessFailureRestoresRuntimeAndLimiter(t *test
 	controller.config.CertConfig = oldCert
 	recorder.activeRuntimes = map[string]*api.NodeInfo{currentTag: cloneRecordedNodeInfo(currentNode)}
 	recorder.activeLimiterTags = map[string]bool{currentTag: true}
-	controller.syncApplyHooks.runtime.addUsers = func(users *[]api.UserInfo, _ *api.NodeInfo, tag string, _ *Config) error {
+	controller.syncApplyHooks.runtime.addUsers = func(users *[]api.UserInfo, _ *api.NodeInfo, tag string, _ *Config) (int, error) {
 		recorder.recordAddNewUser(tag, users)
 		if recorder.addUserCalls == 1 {
-			return userErr
+			return 0, userErr
 		}
-		return nil
+		return len(*users), nil
 	}
 
 	err := controller.ExecuteSyncAction(context.Background(), newSyncAction(syncActionTypeSyncCertConfig, syncActionSourceWS, syncActionMetadata{Trigger: "cert_changed"}))
@@ -947,12 +947,12 @@ func TestSyncApply_NodeAndCertUserReadinessFailureRestoresLastKnownGoodSnapshot(
 	controller.config.CertConfig = oldCert
 	recorder.activeRuntimes = map[string]*api.NodeInfo{currentTag: cloneRecordedNodeInfo(currentNode)}
 	recorder.activeLimiterTags = map[string]bool{currentTag: true}
-	controller.syncApplyHooks.runtime.addUsers = func(payload *[]api.UserInfo, _ *api.NodeInfo, tag string, _ *Config) error {
+	controller.syncApplyHooks.runtime.addUsers = func(payload *[]api.UserInfo, _ *api.NodeInfo, tag string, _ *Config) (int, error) {
 		recorder.recordAddNewUser(tag, payload)
 		if recorder.addUserCalls == 1 {
-			return userErr
+			return 0, userErr
 		}
-		return nil
+		return len(*payload), nil
 	}
 
 	err := controller.ExecuteSyncAction(context.Background(), newSyncAction(syncActionTypeResyncAll, syncActionSourceWS, syncActionMetadata{Trigger: "resync_all"}))
@@ -1008,12 +1008,12 @@ func TestSyncApply_NodeFailureClearsCandidateTagRulesBeforeRestoringAppliedRules
 	recorder.activeRuntimes = map[string]*api.NodeInfo{oldTag: cloneRecordedNodeInfo(oldNode)}
 	recorder.activeLimiterTags = map[string]bool{oldTag: true}
 	recorder.activeRules = map[string][]api.DetectRule{oldTag: cloneDetectRules(oldRules)}
-	controller.syncApplyHooks.runtime.addUsers = func(users *[]api.UserInfo, _ *api.NodeInfo, tag string, _ *Config) error {
+	controller.syncApplyHooks.runtime.addUsers = func(users *[]api.UserInfo, _ *api.NodeInfo, tag string, _ *Config) (int, error) {
 		recorder.recordAddNewUser(tag, users)
 		if recorder.addUserCalls == 1 {
-			return userErr
+			return 0, userErr
 		}
-		return nil
+		return len(*users), nil
 	}
 
 	err := controller.ExecuteSyncAction(
@@ -1076,11 +1076,11 @@ func TestSyncApply_NodeAndCertKeepsAppliedStatePrivateUntilUserReadiness(t *test
 
 	userReadinessEntered := make(chan struct{})
 	releaseUserReadiness := make(chan struct{})
-	controller.syncApplyHooks.runtime.addUsers = func(users *[]api.UserInfo, _ *api.NodeInfo, tag string, _ *Config) error {
+	controller.syncApplyHooks.runtime.addUsers = func(users *[]api.UserInfo, _ *api.NodeInfo, tag string, _ *Config) (int, error) {
 		recorder.recordAddNewUser(tag, users)
 		close(userReadinessEntered)
 		<-releaseUserReadiness
-		return nil
+		return len(*users), nil
 	}
 
 	applyDone := make(chan error, 1)
@@ -1148,11 +1148,11 @@ func TestSyncApply_NodeOnlyKeepsAppliedStatePrivateUntilUserReadiness(t *testing
 
 	userReadinessEntered := make(chan struct{})
 	releaseUserReadiness := make(chan struct{})
-	controller.syncApplyHooks.runtime.addUsers = func(users *[]api.UserInfo, _ *api.NodeInfo, tag string, _ *Config) error {
+	controller.syncApplyHooks.runtime.addUsers = func(users *[]api.UserInfo, _ *api.NodeInfo, tag string, _ *Config) (int, error) {
 		recorder.recordAddNewUser(tag, users)
 		close(userReadinessEntered)
 		<-releaseUserReadiness
-		return nil
+		return len(*users), nil
 	}
 
 	applyDone := make(chan error, 1)
@@ -1315,10 +1315,10 @@ func TestSyncApply_SocksCertOnlyUserBuildReceivesCandidateConfig(t *testing.T) {
 	}
 
 	var userBuildCert *mylego.CertConfig
-	controller.syncApplyHooks.runtime.addUsers = func(users *[]api.UserInfo, _ *api.NodeInfo, tag string, config *Config) error {
+	controller.syncApplyHooks.runtime.addUsers = func(users *[]api.UserInfo, _ *api.NodeInfo, tag string, config *Config) (int, error) {
 		recorder.recordAddNewUser(tag, users)
 		userBuildCert = cloneRuntimeCertConfig(config.CertConfig)
-		return nil
+		return len(*users), nil
 	}
 
 	if err := controller.ExecuteSyncAction(
@@ -1632,9 +1632,9 @@ func TestSyncApply_RuntimeAddFailureRestoresLimiterAndDoesNotCommitUserState(t *
 	controller, recorder := newTestSyncApplyController(fakeAPI)
 	tag := controller.buildNodeTagFrom(node)
 	addUserErr := errors.New("add user failed")
-	controller.syncApplyHooks.runtime.addUsers = func(users *[]api.UserInfo, _ *api.NodeInfo, tag string, _ *Config) error {
+	controller.syncApplyHooks.runtime.addUsers = func(users *[]api.UserInfo, _ *api.NodeInfo, tag string, _ *Config) (int, error) {
 		recorder.recordAddNewUser(tag, users)
-		return addUserErr
+		return 0, addUserErr
 	}
 	controller.setNodeState(node, tag)
 	controller.setUserList(&currentUsers)
@@ -1660,8 +1660,8 @@ func TestSyncApply_RuntimeAddFailureRestoresLimiterAndDoesNotCommitUserState(t *
 	}
 	assertUserPayload(t, recorder.addedUserPayloads[0], []api.UserInfo{nextUsers[0]})
 	assertUserPayload(t, recorder.addedUserPayloads[1], []api.UserInfo{currentUsers[0]})
-	if len(recorder.removedUsers) != 2 || len(recorder.removedUsers[0]) != 1 || recorder.removedUsers[0][0] != tag+"|1" || len(recorder.removedUsers[1]) != 1 || recorder.removedUsers[1][0] != tag+"|1" {
-		t.Fatalf("expected runtime update to remove old user then roll back partially added user, got %#v", recorder.removedUsers)
+	if len(recorder.removedUsers) != 1 || len(recorder.removedUsers[0]) != 1 || recorder.removedUsers[0][0] != tag+"|1" {
+		t.Fatalf("expected runtime update to remove the old user; a failed add that applied nothing must not remove anything else, got %#v", recorder.removedUsers)
 	}
 	_, _, appliedUsers := controller.getStateSnapshot()
 	if appliedUsers == &currentUsers || appliedUsers == nil || (*appliedUsers)[0].UUID != "uuid-1" || (*appliedUsers)[0].SpeedLimit != 100 || (*appliedUsers)[0].DeviceLimit != 1 {
@@ -1776,12 +1776,12 @@ func TestSyncApply_EmbeddedRuntimeRebuildFailureRestoresAppliedUsers(t *testing.
 			controller.setUserList(&currentUsers)
 
 			rebuildErr := errors.New("rebuild embedded inbound failed")
-			controller.syncApplyHooks.runtime.addUsers = func(users *[]api.UserInfo, _ *api.NodeInfo, tag string, _ *Config) error {
+			controller.syncApplyHooks.runtime.addUsers = func(users *[]api.UserInfo, _ *api.NodeInfo, tag string, _ *Config) (int, error) {
 				recorder.recordAddNewUser(tag, users)
 				if recorder.addUserCalls == 1 {
-					return rebuildErr
+					return 0, rebuildErr
 				}
-				return nil
+				return len(*users), nil
 			}
 
 			err := controller.ExecuteSyncAction(
@@ -1818,9 +1818,9 @@ func TestSyncApply_EmbeddedLimiterFailureRestoresRuntimeAndLimiter(t *testing.T)
 			controller.setNodeState(node, tag)
 			controller.setUserList(&currentUsers)
 
-			controller.syncApplyHooks.runtime.addUsers = func(users *[]api.UserInfo, _ *api.NodeInfo, tag string, _ *Config) error {
+			controller.syncApplyHooks.runtime.addUsers = func(users *[]api.UserInfo, _ *api.NodeInfo, tag string, _ *Config) (int, error) {
 				recorder.recordAddNewUser(tag, users)
-				return nil
+				return len(*users), nil
 			}
 			limiterErr := errors.New("replace embedded limiter failed")
 			controller.syncApplyHooks.limiter.addInbound = func(string, uint64, *[]api.UserInfo, *limiter.GlobalDeviceLimitConfig) error {
@@ -1867,9 +1867,9 @@ func TestSyncApply_InitialUserLimiterFailureRemovesCandidateRuntimeUsers(t *test
 			tag := controller.buildNodeTagFrom(node)
 			controller.setNodeState(node, tag)
 
-			controller.syncApplyHooks.runtime.addUsers = func(users *[]api.UserInfo, _ *api.NodeInfo, tag string, _ *Config) error {
+			controller.syncApplyHooks.runtime.addUsers = func(users *[]api.UserInfo, _ *api.NodeInfo, tag string, _ *Config) (int, error) {
 				recorder.recordAddNewUser(tag, users)
-				return nil
+				return len(*users), nil
 			}
 			limiterErr := errors.New("create initial limiter failed")
 			controller.syncApplyHooks.limiter.addInbound = func(tag string, _ uint64, _ *[]api.UserInfo, _ *limiter.GlobalDeviceLimitConfig) error {
@@ -2260,13 +2260,13 @@ func TestSyncApply_NodeUserReadinessFailureRestoresRealLimiterAdmission(t *testi
 
 	readinessErr := errors.New("candidate users are not ready")
 	addUserCalls := 0
-	controller.syncApplyHooks.runtime.addUsers = func(users *[]api.UserInfo, _ *api.NodeInfo, tag string, _ *Config) error {
+	controller.syncApplyHooks.runtime.addUsers = func(users *[]api.UserInfo, _ *api.NodeInfo, tag string, _ *Config) (int, error) {
 		addUserCalls++
 		recorder.recordAddNewUser(tag, users)
 		if addUserCalls == 1 {
-			return readinessErr
+			return 0, readinessErr
 		}
-		return nil
+		return len(*users), nil
 	}
 
 	err := controller.ExecuteSyncAction(context.Background(), newSyncAction(syncActionTypeResyncAll, syncActionSourceWS, syncActionMetadata{Trigger: "resync_all"}))
