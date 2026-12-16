@@ -91,9 +91,12 @@ func (c *Controller) StartContext(parent context.Context) error {
 	if userInfo == nil {
 		return fail(errors.New("controller: panel returned nil user list"))
 	}
+	if err := validateUniqueUserUIDs(userInfo); err != nil {
+		return fail(err)
+	}
 	appliedUsers := cloneSlice(*userInfo)
 	userInfo = &appliedUsers
-	if err := hooks.runtime.addUsersForSnapshot(userInfo, newNodeSnapshot, tag, c.config); err != nil {
+	if _, err := hooks.runtime.addUsersForSnapshot(userInfo, newNodeSnapshot, tag, c.config); err != nil {
 		return fail(err)
 	}
 

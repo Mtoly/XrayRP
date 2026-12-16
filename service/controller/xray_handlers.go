@@ -113,15 +113,18 @@ func (c *Controller) rebuildInboundWithUsersWithSnapshotConfigContext(ctx contex
 	return nil
 }
 
-func (c *Controller) addNewUserWithSnapshotConfigContext(ctx context.Context, userInfo *[]api.UserInfo, snapshot *api.NodeSnapshot, tag string, config *Config) error {
+func (c *Controller) addNewUserWithSnapshotConfigContext(ctx context.Context, userInfo *[]api.UserInfo, snapshot *api.NodeSnapshot, tag string, config *Config) (int, error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return 0, err
 	}
 	node := userViewFromSnapshot(snapshot)
 
 	// Socks/HTTP don't support proxy.UserManager; rebuild the inbound with users embedded.
 	if node.nodeType == "Socks" || node.nodeType == "HTTP" {
-		return c.rebuildInboundWithUsersWithSnapshotConfigContext(ctx, userInfo, snapshot, tag, config)
+		if err := c.rebuildInboundWithUsersWithSnapshotConfigContext(ctx, userInfo, snapshot, tag, config); err != nil {
+			return 0, err
+		}
+		return len(*userInfo), nil
 	}
 
 	users := make([]*protocol.User, 0)
@@ -139,12 +142,13 @@ func (c *Controller) addNewUserWithSnapshotConfigContext(ctx context.Context, us
 	case "Shadowsocks-Plugin":
 		users = c.buildSSPluginUser(userInfo, tag)
 	default:
-		return fmt.Errorf("unsupported node type: %s", node.nodeType)
+		return 0, fmt.Errorf("unsupported node type: %s", node.nodeType)
 	}
 
-	if err := c.addUsersContext(ctx, users, tag); err != nil {
-		return err
+	added, err := c.addUsersContext(ctx, users, tag)
+	if err != nil {
+		return added, err
 	}
 	c.logger.Printf("Added %d new users", len(*userInfo))
-	return nil
+	return added, nil
 }

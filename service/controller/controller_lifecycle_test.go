@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -32,8 +33,8 @@ func TestControllerStartSkipsUserCommitWhenStateIsNotCommitted(t *testing.T) {
 	client := &deferredLifecycleAPI{fakeControllerAPI: newFakeControllerAPI(), commits: &commits}
 	controller := newLifecycleTestController(client, false)
 	userErr := errors.New("add users failed")
-	controller.syncApplyHooks.runtime.addUsers = func(*[]api.UserInfo, *api.NodeInfo, string, *Config) error {
-		return userErr
+	controller.syncApplyHooks.runtime.addUsers = func(*[]api.UserInfo, *api.NodeInfo, string, *Config) (int, error) {
+		return 0, userErr
 	}
 
 	err := controller.Start()
@@ -42,6 +43,52 @@ func TestControllerStartSkipsUserCommitWhenStateIsNotCommitted(t *testing.T) {
 	}
 	if commits != 0 {
 		t.Fatalf("user commit calls = %d, want 0", commits)
+	}
+}
+
+func TestControllerStartRejectsDuplicateUIDWithoutPublishingState(t *testing.T) {
+	commits := 0
+	duplicateUsers := []api.UserInfo{
+		{UID: 101, Email: "a@example.test", UUID: "uuid-a"},
+		{UID: 101, Email: "a2@example.test", UUID: "uuid-a2"},
+	}
+	base := newFakeControllerAPI()
+	base.userList = &duplicateUsers
+	client := &deferredLifecycleAPI{fakeControllerAPI: base, commits: &commits}
+	controller := newLifecycleTestController(client, false)
+	var (
+		activeTag    string
+		cleanupCalls int
+	)
+	controller.syncApplyHooks.runtime.addTag = func(_ *api.NodeInfo, tag string, _ *Config) error {
+		activeTag = tag
+		return nil
+	}
+	controller.syncApplyHooks.runtime.cleanupTag = func(_ *api.NodeInfo, tag string) error {
+		cleanupCalls++
+		if activeTag == tag {
+			activeTag = ""
+		}
+		return nil
+	}
+	controller.syncCoordinatorFactory = func(syncActionExecutor) syncCoordinatorLifecycle {
+		t.Fatal("sync coordinator must not start after duplicate UID rejection")
+		return nil
+	}
+
+	err := controller.Start()
+	if err == nil || !strings.Contains(err.Error(), "duplicate UID") {
+		t.Fatalf("Start() error = %v, want duplicate UID rejection", err)
+	}
+	if commits != 0 {
+		t.Fatalf("user commit calls = %d, want 0", commits)
+	}
+	if cleanupCalls != 1 || activeTag != "" {
+		t.Fatalf("runtime cleanup = calls:%d active:%q, want one cleanup and no active tag", cleanupCalls, activeTag)
+	}
+	nodeInfo, tag, users := controller.getStateSnapshot()
+	if nodeInfo != nil || tag != "" || users != nil {
+		t.Fatalf("failed Start published Node runtime state: node=%#v tag=%q users=%#v", nodeInfo, tag, users)
 	}
 }
 
@@ -65,8 +112,8 @@ func TestControllerStartUserFailureRollsBackRuntimeWithoutPublishingState(t *tes
 		activeTag = tag
 		return nil
 	}
-	controller.syncApplyHooks.runtime.addUsers = func(*[]api.UserInfo, *api.NodeInfo, string, *Config) error {
-		return userErr
+	controller.syncApplyHooks.runtime.addUsers = func(*[]api.UserInfo, *api.NodeInfo, string, *Config) (int, error) {
+		return 0, userErr
 	}
 	controller.syncApplyHooks.runtime.cleanupTag = func(_ *api.NodeInfo, tag string) error {
 		cleanupCalls++
@@ -105,8 +152,8 @@ func TestControllerStartCleanupFailureRetainsOwnershipUntilCloseRetry(t *testing
 		addCalls++
 		return nil
 	}
-	controller.syncApplyHooks.runtime.addUsers = func(*[]api.UserInfo, *api.NodeInfo, string, *Config) error {
-		return userErr
+	controller.syncApplyHooks.runtime.addUsers = func(*[]api.UserInfo, *api.NodeInfo, string, *Config) (int, error) {
+		return 0, userErr
 	}
 	controller.syncApplyHooks.runtime.cleanupTag = func(*api.NodeInfo, string) error {
 		cleanupCalls++
