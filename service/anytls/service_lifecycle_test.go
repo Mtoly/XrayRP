@@ -361,7 +361,7 @@ func TestStartBuildKeepsCandidateStatePrivate(t *testing.T) {
 	service.users = map[string]userRecord{"old-user": {UID: 1}}
 	service.traffic = map[string]*userTraffic{"old-user": {Upload: 7}}
 	service.authUsers = []option.AnyTLSUser{{Name: "old-user", Password: "old-user"}}
-	service.rateLimiters = map[string]*rate.Limiter{"old-user": oldLimiter}
+	service.rateSlots = map[int]*userRate{1: userRateTestSlot(oldLimiter)}
 	service.apiClient.(*configurablePanelClient).users = []api.UserInfo{{UUID: "candidate-user", SpeedLimit: 20}}
 	service.runtimeFactory = func(got *AnyTLSService, spec runtimeBuildSpec) (runtimeInstance, string, error) {
 		if got.nodeInfo != oldNode || got.tag != "old-tag" || got.inboundTag != "old-inbound" {
@@ -373,8 +373,8 @@ func TestStartBuildKeepsCandidateStatePrivate(t *testing.T) {
 		if len(got.authUsers) != 1 || got.authUsers[0].Name != "old-user" {
 			t.Fatalf("candidate auth users became visible during build: %v", got.authUsers)
 		}
-		if len(got.rateLimiters) != 1 || got.rateLimiters["old-user"] != oldLimiter {
-			t.Fatalf("candidate rate limiters became visible during build: %v", got.rateLimiters)
+		if len(got.rateSlots) != 1 || got.rateSlots[1].load() != oldLimiter {
+			t.Fatalf("candidate rate limiters became visible during build: %v", got.rateSlots)
 		}
 		panelNode := service.apiClient.(*configurablePanelClient).nodeInfo
 		if spec.nodeInfo == panelNode || !reflect.DeepEqual(spec.nodeInfo, panelNode) ||
@@ -537,7 +537,7 @@ func TestStartFailureRestoresUserStateAndDefersRules(t *testing.T) {
 	service.users["old-user"] = userRecord{UID: 1}
 	service.traffic = map[string]*userTraffic{"old-user": {Upload: 7}}
 	service.authUsers = []option.AnyTLSUser{{Name: "old-user", Password: "old-user"}}
-	service.rateLimiters = map[string]*rate.Limiter{"old-user": oldLimiter}
+	service.rateSlots = map[int]*userRate{1: userRateTestSlot(oldLimiter)}
 	service.runtimeFactory = func(*AnyTLSService, runtimeBuildSpec) (runtimeInstance, string, error) {
 		return nil, "", errors.New("build failed")
 	}
@@ -551,8 +551,8 @@ func TestStartFailureRestoresUserStateAndDefersRules(t *testing.T) {
 	if len(service.authUsers) != 1 || service.authUsers[0].Name != "old-user" {
 		t.Fatalf("authUsers after failed Start = %v, want original users", service.authUsers)
 	}
-	if limiter, ok := service.rateLimiters["old-user"]; !ok || len(service.rateLimiters) != 1 || limiter != oldLimiter {
-		t.Fatalf("rateLimiters after failed Start = %v, want original map", service.rateLimiters)
+	if slot, ok := service.rateSlots[1]; !ok || len(service.rateSlots) != 1 || slot.load() != oldLimiter {
+		t.Fatalf("rateSlots after failed Start = %v, want original map", service.rateSlots)
 	}
 	if traffic, ok := service.traffic["old-user"]; !ok || len(service.traffic) != 1 || traffic.Upload != 7 {
 		t.Fatalf("traffic after failed Start = %v, want unchanged original counters", service.traffic)

@@ -20,9 +20,9 @@ func TestRoutedConnectionAttachesConfiguredLimiter(t *testing.T) {
 	service := New(&configurablePanelClient{}, &controller.Config{})
 	configured := rate.NewLimiter(rate.Inf, 1)
 	service.users = make(map[string]userRecord)
-	service.rateLimiters = make(map[string]*rate.Limiter)
+	service.rateSlots = make(map[int]*userRate)
 	service.users["user"] = userRecord{UID: 17}
-	service.rateLimiters["user"] = configured
+	service.rateSlots[17] = userRateTestSlot(configured)
 
 	connection, peer := net.Pipe()
 	defer peer.Close()
@@ -38,8 +38,8 @@ func TestRoutedConnectionAttachesConfiguredLimiter(t *testing.T) {
 		t.Fatalf("RoutedConnection() = %T, want *connCounter", tracked)
 	}
 	defer counter.Close()
-	if counter.limiter != configured {
-		t.Fatalf("attached limiter = %p, want configured %p", counter.limiter, configured)
+	if counter.rate != service.rateSlots[17] || counter.limiter() != configured {
+		t.Fatalf("attached limiter = %p, want configured %p", counter.limiter(), configured)
 	}
 }
 
@@ -47,10 +47,10 @@ func TestConnCounterWriteReturnsLimiterFailureBeforeNetworkWrite(t *testing.T) {
 	closeErr := errors.New("close failed")
 	connection := &limiterTestConn{closeErr: closeErr}
 	counter := &connCounter{
-		Conn:    connection,
-		svc:     limiterTestService(),
-		user:    "user",
-		limiter: rate.NewLimiter(1, 0),
+		Conn: connection,
+		svc:  limiterTestService(),
+		uid:  17,
+		rate: userRateTestSlot(rate.NewLimiter(1, 0)),
 	}
 
 	n, err := counter.Write([]byte("blocked"))
@@ -71,10 +71,10 @@ func TestConnCounterWriteReturnsLimiterFailureBeforeNetworkWrite(t *testing.T) {
 func TestConnCounterReadReturnsLimiterFailureWithoutDeliveringBytes(t *testing.T) {
 	connection := &limiterTestConn{readData: []byte("blocked")}
 	counter := &connCounter{
-		Conn:    connection,
-		svc:     limiterTestService(),
-		user:    "user",
-		limiter: rate.NewLimiter(1, 0),
+		Conn: connection,
+		svc:  limiterTestService(),
+		uid:  17,
+		rate: userRateTestSlot(rate.NewLimiter(1, 0)),
 	}
 
 	buffer := make([]byte, 16)
@@ -101,13 +101,13 @@ func TestLimiterFailureUsesWrapperCloseCleanup(t *testing.T) {
 		}
 		connection := &limiterTestConn{remoteAddr: limiterTestAddr(host + ":1234")}
 		counter := &connCounter{
-			Conn:    connection,
-			svc:     service,
-			user:    "user",
-			host:    host,
-			device:  device,
-			lease:   lease,
-			limiter: rate.NewLimiter(1, 0),
+			Conn:   connection,
+			svc:    service,
+			uid:    17,
+			host:   host,
+			device: device,
+			lease:  lease,
+			rate:   userRateTestSlot(rate.NewLimiter(1, 0)),
 		}
 
 		_, _ = counter.Write([]byte("blocked"))
@@ -123,11 +123,11 @@ func TestLimiterFailureUsesWrapperCloseCleanup(t *testing.T) {
 		counter := &packetConnCounter{
 			PacketConn: &limiterTestPacketConn{},
 			svc:        service,
-			user:       "user",
+			uid:        17,
 			host:       host,
 			device:     device,
 			lease:      lease,
-			limiter:    rate.NewLimiter(1, 0),
+			rate:       userRateTestSlot(rate.NewLimiter(1, 0)),
 		}
 		buffer := buf.As([]byte("blocked"))
 		defer buffer.Release()
@@ -146,11 +146,11 @@ func TestConnCounterHonorsCanceledAdmissionContext(t *testing.T) {
 	cancel()
 	connection := &limiterTestConn{}
 	counter := &connCounter{
-		Conn:    connection,
-		svc:     limiterTestService(),
-		user:    "user",
-		ctx:     ctx,
-		limiter: limiter,
+		Conn: connection,
+		svc:  limiterTestService(),
+		uid:  17,
+		ctx:  ctx,
+		rate: userRateTestSlot(limiter),
 	}
 
 	if _, err := counter.Write([]byte("blocked")); !errors.Is(err, context.Canceled) {
@@ -164,7 +164,7 @@ func TestConnCounterHonorsCanceledAdmissionContext(t *testing.T) {
 func TestTrackerAppliesDeviceAdmissionBeforeTraffic(t *testing.T) {
 	service := limiterTestService()
 	service.users["user"] = userRecord{UID: 17, DeviceLimit: 1}
-	service.onlineIPs["user"] = map[string]struct{}{"192.0.2.1": {}}
+	service.onlineIPs[17] = map[string]struct{}{"192.0.2.1": {}}
 	connection := &limiterTestConn{}
 
 	tracked := (&anyTLSTracker{svc: service}).RoutedConnection(
@@ -200,11 +200,11 @@ func TestConnCounterConcurrentTrafficAccounting(t *testing.T) {
 			defer workers.Done()
 			connection := &limiterTestConn{readData: []byte{1}}
 			counter := &connCounter{
-				Conn:    connection,
-				svc:     service,
-				user:    "user",
-				ctx:     context.Background(),
-				limiter: limiter,
+				Conn: connection,
+				svc:  service,
+				uid:  17,
+				ctx:  context.Background(),
+				rate: userRateTestSlot(limiter),
 			}
 			if read {
 				_, err := counter.Read(make([]byte, 1))
@@ -234,7 +234,7 @@ func TestConnCounterConcurrentTrafficAccounting(t *testing.T) {
 func TestRoutedPacketConnectionAttachesConfiguredLimiter(t *testing.T) {
 	service := limiterTestService()
 	configured := rate.NewLimiter(rate.Inf, 1)
-	service.rateLimiters["user"] = configured
+	service.rateSlots[17] = userRateTestSlot(configured)
 	connection := &limiterTestPacketConn{}
 
 	tracked := (&anyTLSTracker{svc: service}).RoutedPacketConnection(
@@ -248,8 +248,8 @@ func TestRoutedPacketConnectionAttachesConfiguredLimiter(t *testing.T) {
 	if !ok {
 		t.Fatalf("RoutedPacketConnection() = %T, want *packetConnCounter", tracked)
 	}
-	if counter.limiter != configured {
-		t.Fatalf("attached limiter = %p, want configured %p", counter.limiter, configured)
+	if counter.rate != service.rateSlots[17] || counter.limiter() != configured {
+		t.Fatalf("attached limiter = %p, want configured %p", counter.limiter(), configured)
 	}
 }
 
@@ -259,8 +259,8 @@ func TestPacketConnCounterReturnsLimiterFailures(t *testing.T) {
 		counter := &packetConnCounter{
 			PacketConn: connection,
 			svc:        limiterTestService(),
-			user:       "user",
-			limiter:    rate.NewLimiter(1, 0),
+			uid:        17,
+			rate:       userRateTestSlot(rate.NewLimiter(1, 0)),
 		}
 		buffer := buf.As([]byte("blocked"))
 		defer buffer.Release()
@@ -282,8 +282,8 @@ func TestPacketConnCounterReturnsLimiterFailures(t *testing.T) {
 		counter := &packetConnCounter{
 			PacketConn: connection,
 			svc:        limiterTestService(),
-			user:       "user",
-			limiter:    rate.NewLimiter(1, 0),
+			uid:        17,
+			rate:       userRateTestSlot(rate.NewLimiter(1, 0)),
 		}
 		buffer := buf.New()
 		defer buffer.Release()
@@ -304,17 +304,24 @@ func limiterTestService() *AnyTLSService {
 	service := New(&configurablePanelClient{}, &controller.Config{})
 	service.users = map[string]userRecord{"user": {UID: 17}}
 	service.traffic = make(map[string]*userTraffic)
-	service.onlineIPs = make(map[string]map[string]struct{})
-	service.ipLastActive = make(map[string]map[string]time.Time)
-	service.rateLimiters = make(map[string]*rate.Limiter)
+	service.onlineIPs = make(map[int]map[string]struct{})
+	service.ipLastActive = make(map[int]map[string]time.Time)
+	service.rateSlots = make(map[int]*userRate)
+	service.uidCredentials = map[int]string{17: "user"}
 	return service
+}
+
+func userRateTestSlot(limiter *rate.Limiter) *userRate {
+	slot := &userRate{}
+	slot.store(limiter)
+	return slot
 }
 
 func assertLimiterCloseCleanup(t *testing.T, service *AnyTLSService, host string) {
 	t.Helper()
 	service.mu.RLock()
-	_, online := service.onlineIPs["user"][host]
-	_, active := service.ipLastActive["user"][host]
+	_, online := service.onlineIPs[17][host]
+	_, active := service.ipLastActive[17][host]
 	service.mu.RUnlock()
 	if online || active {
 		t.Fatalf("limiter failure retained device state: online=%v active=%v", online, active)

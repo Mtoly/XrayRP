@@ -17,7 +17,7 @@ func BenchmarkTrafficAccounting5000Users(b *testing.B) {
 		{name: "high-active-5000", activeUsers: 5000},
 	} {
 		b.Run(scenario.name, func(b *testing.B) {
-			service, userKeys := benchmarkTrafficService(5000)
+			service, _ := benchmarkTrafficService(5000)
 			var next atomic.Uint64
 			b.ReportAllocs()
 			b.ResetTimer()
@@ -29,7 +29,7 @@ func BenchmarkTrafficAccounting5000Users(b *testing.B) {
 				payload := []byte{1}
 				for pb.Next() {
 					index := int(next.Add(1)-1) % scenario.activeUsers
-					counter.user = userKeys[index]
+					counter.uid = index
 					_, _ = counter.Write(payload)
 				}
 			})
@@ -47,7 +47,7 @@ func BenchmarkTrafficAccountingIsolated5000Users(b *testing.B) {
 		{name: "high-active-5000", activeUsers: 5000},
 	} {
 		b.Run(scenario.name, func(b *testing.B) {
-			service, userKeys := benchmarkTrafficService(5000)
+			service, _ := benchmarkTrafficService(5000)
 			var next atomic.Uint64
 			b.ReportAllocs()
 			b.ResetTimer()
@@ -59,7 +59,7 @@ func BenchmarkTrafficAccountingIsolated5000Users(b *testing.B) {
 				payload := []byte{1}
 				index := int(next.Add(1)-1) % scenario.activeUsers
 				for pb.Next() {
-					counter.user = userKeys[index]
+					counter.uid = index
 					_, _ = counter.Write(payload)
 					index = (index + 1) % scenario.activeUsers
 				}
@@ -70,17 +70,19 @@ func BenchmarkTrafficAccountingIsolated5000Users(b *testing.B) {
 
 func benchmarkTrafficService(userCount int) (*AnyTLSService, []string) {
 	service := &AnyTLSService{
-		traffic:      make(map[string]*userTraffic, userCount),
-		onlineIPs:    make(map[string]map[string]struct{}, userCount),
-		ipLastActive: make(map[string]map[string]time.Time, userCount),
+		traffic:        make(map[string]*userTraffic, userCount),
+		onlineIPs:      make(map[int]map[string]struct{}, userCount),
+		ipLastActive:   make(map[int]map[string]time.Time, userCount),
+		uidCredentials: make(map[int]string, userCount),
 	}
 	userKeys := make([]string, userCount)
 	for i := range userKeys {
 		key := fmt.Sprintf("user-%04d", i)
 		userKeys[i] = key
+		service.uidCredentials[i] = key
 		service.traffic[key] = &userTraffic{}
-		service.onlineIPs[key] = map[string]struct{}{"192.0.2.1": {}}
-		service.ipLastActive[key] = map[string]time.Time{"192.0.2.1": time.Unix(1, 0)}
+		service.onlineIPs[i] = map[string]struct{}{"192.0.2.1": {}}
+		service.ipLastActive[i] = map[string]time.Time{"192.0.2.1": time.Unix(1, 0)}
 	}
 	return service, userKeys
 }
