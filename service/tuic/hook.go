@@ -22,7 +22,6 @@ type connCounter struct {
 	net.Conn
 	host      string
 	svc       *TuicService
-	user      string
 	uid       int
 	blocked   bool
 	ctx       context.Context
@@ -88,7 +87,7 @@ func (c *connCounter) Close() error {
 			c.svc.releaseConnection(c.uid, c.host, c.device)
 		}
 		if leaseErr := closeGlobalLease(c.lease); leaseErr != nil && c.svc != nil && c.svc.logger != nil {
-			c.svc.logger.WithField("uid", c.user).Warn("failed to stop global device lease renewal")
+			c.svc.logger.WithField("uid", c.uid).Warn("failed to stop global device lease renewal")
 		}
 	})
 	return c.closeErr
@@ -97,7 +96,6 @@ func (c *connCounter) Close() error {
 type packetConnCounter struct {
 	N.PacketConn
 	svc       *TuicService
-	user      string
 	uid       int
 	host      string
 	blocked   bool
@@ -167,7 +165,7 @@ func (c *packetConnCounter) Close() error {
 			c.svc.releaseConnection(c.uid, c.host, c.device)
 		}
 		if leaseErr := closeGlobalLease(c.lease); leaseErr != nil && c.svc != nil && c.svc.logger != nil {
-			c.svc.logger.WithField("uid", c.user).Warn("failed to stop global device lease renewal")
+			c.svc.logger.WithField("uid", c.uid).Warn("failed to stop global device lease renewal")
 		}
 	})
 	return c.closeErr
@@ -269,13 +267,13 @@ func (t *tuicTracker) RoutedConnection(ctx context.Context, conn net.Conn, m ada
 
 	if blocked {
 		_ = conn.Close()
-		return &connCounter{Conn: conn, svc: t.svc, user: m.User, uid: userRec.UID, blocked: true, ctx: ctx, rate: rateSlot}
+		return &connCounter{Conn: conn, svc: t.svc, uid: userRec.UID, blocked: true, ctx: ctx, rate: rateSlot}
 	}
 
-	counter := &connCounter{Conn: conn, svc: t.svc, user: m.User, uid: userRec.UID, host: admissionHost(remote), device: device, lease: lease, ctx: ctx, rate: rateSlot}
+	counter := &connCounter{Conn: conn, svc: t.svc, uid: userRec.UID, host: admissionHost(remote), device: device, lease: lease, ctx: ctx, rate: rateSlot}
 	if !t.svc.registerLiveConn(counter, m.User, userRec.UID) {
 		_ = counter.Close()
-		return &connCounter{Conn: conn, svc: t.svc, user: m.User, uid: userRec.UID, blocked: true, ctx: ctx, rate: rateSlot}
+		return &connCounter{Conn: conn, svc: t.svc, uid: userRec.UID, blocked: true, ctx: ctx, rate: rateSlot}
 	}
 	return counter
 }
@@ -363,13 +361,13 @@ func (t *tuicTracker) RoutedPacketConnection(ctx context.Context, conn N.PacketC
 
 	if blocked {
 		_ = conn.Close()
-		return &packetConnCounter{PacketConn: conn, svc: t.svc, user: m.User, uid: userRec.UID, host: host, blocked: true, ctx: ctx, rate: rateSlot}
+		return &packetConnCounter{PacketConn: conn, svc: t.svc, uid: userRec.UID, host: host, blocked: true, ctx: ctx, rate: rateSlot}
 	}
 
-	counter := &packetConnCounter{PacketConn: conn, svc: t.svc, user: m.User, uid: userRec.UID, host: admissionHost(remote), device: device, lease: lease, ctx: ctx, rate: rateSlot}
+	counter := &packetConnCounter{PacketConn: conn, svc: t.svc, uid: userRec.UID, host: admissionHost(remote), device: device, lease: lease, ctx: ctx, rate: rateSlot}
 	if !t.svc.registerLiveConn(counter, m.User, userRec.UID) {
 		_ = counter.Close()
-		return &packetConnCounter{PacketConn: conn, svc: t.svc, user: m.User, uid: userRec.UID, host: host, blocked: true, ctx: ctx, rate: rateSlot}
+		return &packetConnCounter{PacketConn: conn, svc: t.svc, uid: userRec.UID, host: host, blocked: true, ctx: ctx, rate: rateSlot}
 	}
 	return counter
 }

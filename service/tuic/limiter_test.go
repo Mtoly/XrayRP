@@ -22,7 +22,6 @@ func TestConnCounterWriteReturnsLimiterFailureBeforeNetworkWrite(t *testing.T) {
 	counter := &connCounter{
 		Conn: connection,
 		svc:  limiterTestService(),
-		user: "user",
 		rate: testUserRate(rate.NewLimiter(1, 0)),
 	}
 
@@ -46,7 +45,6 @@ func TestConnCounterReadReturnsLimiterFailureWithoutDeliveringBytes(t *testing.T
 	counter := &connCounter{
 		Conn: connection,
 		svc:  limiterTestService(),
-		user: "user",
 		rate: testUserRate(rate.NewLimiter(1, 0)),
 	}
 
@@ -76,7 +74,6 @@ func TestLimiterFailureUsesWrapperCloseCleanup(t *testing.T) {
 		counter := &connCounter{
 			Conn:   connection,
 			svc:    service,
-			user:   "user",
 			uid:    17,
 			host:   host,
 			device: device,
@@ -97,7 +94,6 @@ func TestLimiterFailureUsesWrapperCloseCleanup(t *testing.T) {
 		counter := &packetConnCounter{
 			PacketConn: &limiterTestPacketConn{},
 			svc:        service,
-			user:       "user",
 			uid:        17,
 			host:       host,
 			device:     device,
@@ -123,7 +119,6 @@ func TestConnCounterHonorsCanceledAdmissionContext(t *testing.T) {
 	counter := &connCounter{
 		Conn: connection,
 		svc:  limiterTestService(),
-		user: "user",
 		uid:  17,
 		ctx:  ctx,
 		rate: testUserRate(limiter),
@@ -178,7 +173,6 @@ func TestConnCounterConcurrentTrafficAccounting(t *testing.T) {
 			counter := &connCounter{
 				Conn: connection,
 				svc:  service,
-				user: "user",
 				uid:  17,
 				ctx:  context.Background(),
 				rate: testUserRate(limiter),
@@ -236,7 +230,6 @@ func TestPacketConnCounterReturnsLimiterFailures(t *testing.T) {
 		counter := &packetConnCounter{
 			PacketConn: connection,
 			svc:        limiterTestService(),
-			user:       "user",
 			rate:       testUserRate(rate.NewLimiter(1, 0)),
 		}
 		buffer := buf.As([]byte("blocked"))
@@ -259,7 +252,6 @@ func TestPacketConnCounterReturnsLimiterFailures(t *testing.T) {
 		counter := &packetConnCounter{
 			PacketConn: connection,
 			svc:        limiterTestService(),
-			user:       "user",
 			rate:       testUserRate(rate.NewLimiter(1, 0)),
 		}
 		buffer := buf.New()

@@ -17,7 +17,7 @@ func BenchmarkTrafficAccounting5000Users(b *testing.B) {
 		{name: "high-active-5000", activeUsers: 5000},
 	} {
 		b.Run(scenario.name, func(b *testing.B) {
-			service, userKeys := benchmarkTrafficService(5000)
+			service, _ := benchmarkTrafficService(5000)
 			var next atomic.Uint64
 			b.ReportAllocs()
 			b.ResetTimer()
@@ -29,7 +29,6 @@ func BenchmarkTrafficAccounting5000Users(b *testing.B) {
 				payload := []byte{1}
 				for pb.Next() {
 					index := int(next.Add(1)-1) % scenario.activeUsers
-					counter.user = userKeys[index]
 					counter.uid = index
 					_, _ = counter.Write(payload)
 				}
@@ -48,7 +47,7 @@ func BenchmarkTrafficAccountingIsolated5000Users(b *testing.B) {
 		{name: "high-active-5000", activeUsers: 5000},
 	} {
 		b.Run(scenario.name, func(b *testing.B) {
-			service, userKeys := benchmarkTrafficService(5000)
+			service, _ := benchmarkTrafficService(5000)
 			var next atomic.Uint64
 			b.ReportAllocs()
 			b.ResetTimer()
@@ -60,7 +59,6 @@ func BenchmarkTrafficAccountingIsolated5000Users(b *testing.B) {
 				payload := []byte{1}
 				index := int(next.Add(1)-1) % scenario.activeUsers
 				for pb.Next() {
-					counter.user = userKeys[index]
 					counter.uid = index
 					_, _ = counter.Write(payload)
 					index = (index + 1) % scenario.activeUsers
