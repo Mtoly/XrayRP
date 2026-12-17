@@ -21,9 +21,9 @@ func TestTrafficAccountingSaturatesAtMaxInt64(t *testing.T) {
 			readData:   []byte{1, 2},
 			remoteAddr: limiterTestAddr("192.0.2.1:1234"),
 		},
-		svc:  service,
-		user: "user",
-		ctx:  context.Background(),
+		svc: service,
+		uid: 17,
+		ctx: context.Background(),
 	}
 	if _, err := readCounter.Read(make([]byte, 2)); err != nil {
 		t.Fatalf("Read() error = %v", err)
@@ -33,9 +33,9 @@ func TestTrafficAccountingSaturatesAtMaxInt64(t *testing.T) {
 		Conn: &limiterTestConn{
 			remoteAddr: limiterTestAddr("192.0.2.1:1234"),
 		},
-		svc:  service,
-		user: "user",
-		ctx:  context.Background(),
+		svc: service,
+		uid: 17,
+		ctx: context.Background(),
 	}
 	if _, err := writeCounter.Write([]byte{1, 2}); err != nil {
 		t.Fatalf("Write() error = %v", err)
@@ -58,9 +58,9 @@ func TestCollectAndRestorePreserveNewTraffic(t *testing.T) {
 		Conn: &limiterTestConn{
 			remoteAddr: limiterTestAddr("192.0.2.1:1234"),
 		},
-		svc:  service,
-		user: "user",
-		ctx:  context.Background(),
+		svc: service,
+		uid: 17,
+		ctx: context.Background(),
 	}
 	if _, err := counter.Write([]byte{1}); err != nil {
 		t.Fatalf("Write() error = %v", err)
@@ -106,7 +106,7 @@ func TestPacketConnCounterAccountsTrafficAndOnlineIP(t *testing.T) {
 	counter := &packetConnCounter{
 		PacketConn: connection,
 		svc:        service,
-		user:       "user",
+		uid:        17,
 		host:       host,
 		device:     device,
 		lease:      lease,
@@ -126,7 +126,7 @@ func TestPacketConnCounterAccountsTrafficAndOnlineIP(t *testing.T) {
 
 	service.mu.RLock()
 	traffic := *service.traffic["user"]
-	_, online := service.onlineIPs["user"][host]
+	_, online := service.onlineIPs[17][host]
 	service.mu.RUnlock()
 	if traffic.Upload != 2 || traffic.Download != 4 || !online {
 		t.Fatalf("packet traffic = %#v online=%v, want upload=2 download=4 online=true", traffic, online)

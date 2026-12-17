@@ -59,10 +59,18 @@ The immutable, credential-free view of panel, topology, and per-node lifecycle s
 _Avoid_: debug dump, runtime internals, raw error snapshot
 
 **Local device admission**:
-The per-runtime AnyTLS/TUIC IP reservations held by admitted connections. Online reporting observes these reservations without consuming them. Connections with the same authentication key and IP share one device slot until the last connection closes.
+The per-runtime AnyTLS/TUIC IP reservations held by admitted connections, keyed by UID. Online reporting observes these reservations without consuming them. Connections with the same UID and IP share one device slot until the last connection closes, including when they authenticate with different credentials of that UID.
 
-An idle but open connection retains its slot, including while the user is temporarily absent from panel snapshots. Absent users cannot open new connections and are not reported online. The last connection close releases its reservation; a successful runtime stop releases all reservations. A late close cannot release a replacement reservation.
+An idle but open connection retains its slot, including while the user is temporarily absent from panel snapshots. Absent users cannot open new connections, are not reported online, and their admitted streams and associations are revoked after the user list commits. The last connection close releases its reservation; a successful runtime stop releases all reservations. A late close cannot release a replacement reservation.
 _Avoid_: reporting interval IP set, global device cache, traffic activity TTL
+
+**Specialized user revocation**:
+After a user-list snapshot commits, an AnyTLS or TUIC runtime closes every admitted stream and association whose UID is absent from the committed list; a legal empty list revokes all users. Wrappers are detached under the service lock and closed outside it, and only after commit, so a failed or uncommitted apply never touches live connections. Re-adding a UID admits new sessions without restarting the runtime.
+_Avoid_: session kill on poll, rollback close, per-credential ban
+
+**Per-UID credential rotation**:
+An AnyTLS or TUIC runtime treats every credential of one UID as an alias of one user: metering, online reporting, the effective rate limit, and the device quota attach to the UID rather than the credential. A same-UID rotation keeps established streams alive, meters post-rotation bytes under the current credential, and updates the shared limit in place. AnyTLS UUID and Passwd are such aliases.
+_Avoid_: per-credential counters, limiter per authentication key, reconnect on rotate
 
 **HTTP panel device-count admission**:
 The ordinary Xray limiter's conservative cross-node quota when a NewV2board/Xboard alive snapshot contains device counts. A successful HTTP online report creates a detached receipt `R`; only a following valid full snapshot on the same cycle may pair it with panel count `C`. The estimated occupancy is `C + |P|`, where `P` contains distinct locally admitted IPs not covered by that pair. The same source IP occupies one slot across credential aliases for a UID, while each distinct IP consumes one slot of that UID's remaining headroom; aliases for the same UID share that headroom. Tracked local IPs remain allowed. Real local observations are distinct from panel-only IP-list seeds.
