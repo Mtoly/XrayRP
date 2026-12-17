@@ -228,6 +228,9 @@ func (h *Hysteria2Service) StartContext(parent context.Context) (err error) {
 	if err != nil {
 		return fail(err)
 	}
+	if err := service.ValidateUniqueUserUIDs(userInfo); err != nil {
+		return fail(err)
+	}
 
 	startupUsers := h.buildCandidateUserState(userInfo, nodeInfo)
 

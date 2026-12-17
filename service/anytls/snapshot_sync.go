@@ -59,6 +59,12 @@ func (s *AnyTLSService) syncUserSnapshotContext(ctx context.Context) error {
 		return err
 	}
 	defer s.reloadMu.Unlock()
+	if err := service.ValidateUniqueUserUIDs(users); err != nil {
+		if s.logger != nil {
+			s.logger.Warn(fmt.Sprintf("AnyTLS user list rejected: %v", err))
+		}
+		return err
+	}
 	if err := s.syncUsers(users); err != nil {
 		return fmt.Errorf("apply AnyTLS users: %w", err)
 	}
@@ -126,6 +132,10 @@ func (s *AnyTLSService) recordSnapshotSyncResult(result specialruntime.SnapshotS
 		return
 	}
 	s.health.RecordFailure(service.FailureStageSync, result.FinishedAt)
+	if errors.Is(result.Err, service.ErrDuplicateUserUID) {
+		// syncUserSnapshotContext already logged the specific rejection reason.
+		return
+	}
 	if s.logger != nil {
 		s.logger.Warn("AnyTLS snapshot sync failed; polling will retry")
 	}
