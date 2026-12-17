@@ -68,7 +68,7 @@ func TestLogTrafficRevokesRemovedUIDAndSparesOthers(t *testing.T) {
 		t.Fatal("LogTraffic() admitted a session whose UID left the committed list")
 	}
 	svc.mu.RLock()
-	uploadA := svc.traffic["cred-a"].Upload
+	uploadA := svc.traffic[101].Upload
 	svc.mu.RUnlock()
 	if uploadA != 100 {
 		t.Fatalf("revoked traffic was counted: upload = %d, want 100", uploadA)
@@ -133,8 +133,8 @@ func TestRotationMetersOldSessionsUnderCurrentUID(t *testing.T) {
 		t.Fatal("LogTraffic() rejected the admitted session")
 	}
 	svc.mu.RLock()
-	preUpload := svc.traffic["cred-a"].Upload
-	preDownload := svc.traffic["cred-a"].Download
+	preUpload := svc.traffic[101].Upload
+	preDownload := svc.traffic[101].Download
 	svc.mu.RUnlock()
 	if preUpload != 100 || preDownload != 40 {
 		t.Fatalf("pre-rotation counters = %d/%d, want 100/40", preUpload, preDownload)
@@ -179,11 +179,11 @@ func TestRotationMetersOldSessionsUnderCurrentUID(t *testing.T) {
 	}
 
 	svc.mu.RLock()
-	counter := svc.traffic["cred-rot"]
+	counter := svc.traffic[101]
 	upload, download := counter.Upload, counter.Download
 	svc.mu.RUnlock()
-	if upload != 250 || download != 100 {
-		t.Fatalf("rotated counters = %d/%d, want 250/100 (old stream 200/80 + new stream 50/20)", upload, download)
+	if upload != 350 || download != 140 {
+		t.Fatalf("rotated counters = %d/%d, want 350/140 (pre-rotation 100/40 + old stream 200/80 + new stream 50/20)", upload, download)
 	}
 
 	uts, _, _ := svc.collectUsage()
@@ -195,8 +195,8 @@ func TestRotationMetersOldSessionsUnderCurrentUID(t *testing.T) {
 			reported = ut
 		}
 	}
-	if count != 1 || reported.Upload != 250 || reported.Download != 100 {
-		t.Fatalf("collectUsage() = %#v, want one UID 101 entry with 250/100", uts)
+	if count != 1 || reported.Upload != 350 || reported.Download != 140 {
+		t.Fatalf("collectUsage() = %#v, want one UID 101 entry with 350/140", uts)
 	}
 }
 

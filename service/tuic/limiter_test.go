@@ -195,7 +195,7 @@ func TestConnCounterConcurrentTrafficAccounting(t *testing.T) {
 		}
 	}
 	service.mu.RLock()
-	traffic := *service.traffic["user"]
+	traffic := *service.traffic[17]
 	service.mu.RUnlock()
 	if traffic.Upload != operations/2 || traffic.Download != operations/2 {
 		t.Fatalf("traffic = %#v, want upload/download %d", traffic, operations/2)
@@ -273,7 +273,7 @@ func limiterTestService() *TuicService {
 	service := New(&configurablePanelClient{}, &controller.Config{})
 	service.users = map[string]userRecord{"user": {UID: 17}}
 	service.uidCredentials = map[int]string{17: "user"}
-	service.traffic = make(map[string]*userTraffic)
+	service.traffic = make(map[int]*userTraffic)
 	service.onlineIPs = make(map[int]map[string]struct{})
 	service.ipLastActive = make(map[int]map[string]time.Time)
 	service.rateSlots = make(map[int]*userRate)

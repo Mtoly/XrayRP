@@ -62,7 +62,7 @@ func New(apiClient PanelClient, cfg *controller.Config) *Hysteria2Service {
 		logger:               logger,
 		rules:                rule.New(),
 		users:                make(map[string]userRecord),
-		traffic:              make(map[string]*userTraffic),
+		traffic:              make(map[int]*userTraffic),
 		overLimit:            make(map[string]bool),
 		onlineIPs:            make(map[string]map[string]struct{}),
 		ipLastActive:         make(map[string]map[string]time.Time),
@@ -549,7 +549,7 @@ func (h *Hysteria2Service) CloseContext(parent context.Context) error {
 	leases, admission := h.takeSessions()
 	h.mu.Lock()
 	h.users = make(map[string]userRecord)
-	h.traffic = make(map[string]*userTraffic)
+	h.traffic = make(map[int]*userTraffic)
 	h.overLimit = make(map[string]bool)
 	h.onlineIPs = make(map[string]map[string]struct{})
 	h.ipLastActive = make(map[string]map[string]time.Time)

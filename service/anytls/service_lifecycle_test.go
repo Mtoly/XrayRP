@@ -359,7 +359,7 @@ func TestStartBuildKeepsCandidateStatePrivate(t *testing.T) {
 	service.tag = "old-tag"
 	service.inboundTag = "old-inbound"
 	service.users = map[string]userRecord{"old-user": {UID: 1}}
-	service.traffic = map[string]*userTraffic{"old-user": {Upload: 7}}
+	service.traffic = map[int]*userTraffic{1: {Upload: 7}}
 	service.authUsers = []option.AnyTLSUser{{Name: "old-user", Password: "old-user"}}
 	service.rateSlots = map[int]*userRate{1: userRateTestSlot(oldLimiter)}
 	service.apiClient.(*configurablePanelClient).users = []api.UserInfo{{UUID: "candidate-user", SpeedLimit: 20}}
@@ -535,7 +535,7 @@ func TestStartFailureRestoresUserStateAndDefersRules(t *testing.T) {
 	client.rules = []api.DetectRule{{ID: 1}}
 	oldLimiter := rate.NewLimiter(10, 10)
 	service.users["old-user"] = userRecord{UID: 1}
-	service.traffic = map[string]*userTraffic{"old-user": {Upload: 7}}
+	service.traffic = map[int]*userTraffic{1: {Upload: 7}}
 	service.authUsers = []option.AnyTLSUser{{Name: "old-user", Password: "old-user"}}
 	service.rateSlots = map[int]*userRate{1: userRateTestSlot(oldLimiter)}
 	service.runtimeFactory = func(*AnyTLSService, runtimeBuildSpec) (runtimeInstance, string, error) {
@@ -554,7 +554,7 @@ func TestStartFailureRestoresUserStateAndDefersRules(t *testing.T) {
 	if slot, ok := service.rateSlots[1]; !ok || len(service.rateSlots) != 1 || slot.load() != oldLimiter {
 		t.Fatalf("rateSlots after failed Start = %v, want original map", service.rateSlots)
 	}
-	if traffic, ok := service.traffic["old-user"]; !ok || len(service.traffic) != 1 || traffic.Upload != 7 {
+	if traffic, ok := service.traffic[1]; !ok || len(service.traffic) != 1 || traffic.Upload != 7 {
 		t.Fatalf("traffic after failed Start = %v, want unchanged original counters", service.traffic)
 	}
 	if got := oldLimiter.Limit(); got != 10 {

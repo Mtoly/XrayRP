@@ -124,7 +124,7 @@ func globalAdmissionTestService(t *testing.T, admission globalAdmission, limits 
 	svc := New(&configurablePanelClient{}, &controller.Config{})
 	svc.globalAdmission = admission
 	svc.users = make(map[string]userRecord)
-	svc.traffic = make(map[string]*userTraffic)
+	svc.traffic = make(map[int]*userTraffic)
 	svc.onlineIPs = make(map[int]map[string]struct{})
 	svc.ipLastActive = make(map[int]map[string]time.Time)
 	for key, limit := range limits {
@@ -459,7 +459,7 @@ func TestGlobalAdmissionAbortsWhenPolicyChangesDuringAcquire(t *testing.T) {
 		svc.mu.Lock()
 		svc.applyUserStateLocked(userState{
 			users:        map[string]userRecord{"user": {UID: 17, DeviceLimit: 5}},
-			traffic:      make(map[string]*userTraffic),
+			traffic:      make(map[int]*userTraffic),
 			onlineIPs:    make(map[int]map[string]struct{}),
 			ipLastActive: make(map[int]map[string]time.Time),
 		})

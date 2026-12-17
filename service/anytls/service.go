@@ -60,7 +60,7 @@ func New(apiClient PanelClient, cfg *controller.Config) *AnyTLSService {
 		logger:               logger,
 		rules:                rule.New(),
 		users:                make(map[string]userRecord),
-		traffic:              make(map[string]*userTraffic),
+		traffic:              make(map[int]*userTraffic),
 		onlineIPs:            make(map[int]map[string]struct{}),
 		ipLastActive:         make(map[int]map[string]time.Time),
 	}
@@ -449,7 +449,7 @@ func (s *AnyTLSService) CloseContext(parent context.Context) error {
 	admission := s.globalAdmission
 	s.globalAdmission = nil
 	s.users = make(map[string]userRecord)
-	s.traffic = make(map[string]*userTraffic)
+	s.traffic = make(map[int]*userTraffic)
 	s.onlineIPs = make(map[int]map[string]struct{})
 	s.ipLastActive = make(map[int]map[string]time.Time)
 	s.connections = nil

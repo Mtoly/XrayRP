@@ -185,7 +185,7 @@ func TestTrafficLoggerConcurrentFailuresRemainObservable(t *testing.T) {
 		t.Fatalf("rate limit failure count = %d, want %d", got, calls)
 	}
 	service.mu.RLock()
-	upload := service.traffic["user"].Upload
+	upload := service.traffic[17].Upload
 	service.mu.RUnlock()
 	if upload != calls {
 		t.Fatalf("accounted upload = %d, want %d", upload, calls)
@@ -196,7 +196,7 @@ func TestTrafficLoggerFailureLogRedactsAuthenticationID(t *testing.T) {
 	const authenticationID = "secret-authentication-id"
 	service := limiterTestService()
 	service.users = map[string]userRecord{authenticationID: {UID: 17}}
-	service.traffic = make(map[string]*userTraffic)
+	service.traffic = make(map[int]*userTraffic)
 	service.rateLimiters = map[string]*rate.Limiter{
 		authenticationID: rate.NewLimiter(1, 0),
 	}
@@ -221,7 +221,8 @@ func TestTrafficLoggerFailureLogRedactsAuthenticationID(t *testing.T) {
 func limiterTestService() *Hysteria2Service {
 	service := New(&configurablePanelClient{}, &controller.Config{})
 	service.users = map[string]userRecord{"user": {UID: 17}}
-	service.traffic = make(map[string]*userTraffic)
+	service.traffic = make(map[int]*userTraffic)
+	service.uidCredentials = map[int]string{17: "user"}
 	service.rateLimiters = make(map[string]*rate.Limiter)
 	return service
 }

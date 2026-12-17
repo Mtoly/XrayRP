@@ -82,10 +82,10 @@ func (t *hyTrafficLogger) LogTraffic(id string, tx, rx uint64) bool {
 		t.svc.mu.Unlock()
 		return true
 	}
-	counter, ok := t.svc.traffic[credential]
+	counter, ok := t.svc.traffic[user.UID]
 	if !ok || counter == nil {
 		counter = &userTraffic{}
-		t.svc.traffic[credential] = counter
+		t.svc.traffic[user.UID] = counter
 	}
 	counter.Upload = trafficstats.Add(counter.Upload, tx)
 	counter.Download = trafficstats.Add(counter.Download, rx)
@@ -323,7 +323,7 @@ func (h *Hysteria2Service) syncUsersFor(userInfo *[]api.UserInfo, nodeInfo *api.
 func reconcileUsers(
 	userInfo *[]api.UserInfo,
 	nodeLimit uint64,
-	traffic map[string]*userTraffic,
+	traffic map[int]*userTraffic,
 	onlineIPs map[string]map[string]struct{},
 	ipLastActive map[string]map[string]time.Time,
 	rateLimiters map[string]*rate.Limiter,
@@ -345,6 +345,11 @@ func reconcileUsers(
 			DeviceLimit: u.DeviceLimit,
 			SpeedLimit:  u.SpeedLimit,
 			LimiterKey:  limiterKey,
+		}
+
+		// Pending traffic belongs to the UID; credentials remain auth keys.
+		if _, ok := traffic[rec.UID]; !ok {
+			traffic[rec.UID] = &userTraffic{}
 		}
 
 		limit := determineRate(nodeLimit, u.SpeedLimit)
@@ -377,9 +382,6 @@ func reconcileUsers(
 			if limiter != nil {
 				newRateLimiters[k] = limiter
 			}
-			if _, ok := traffic[k]; !ok {
-				traffic[k] = &userTraffic{}
-			}
 		}
 	}
 
@@ -400,7 +402,7 @@ func reconcileUsers(
 
 type candidateUserState struct {
 	users        map[string]userRecord
-	traffic      map[string]*userTraffic
+	traffic      map[int]*userTraffic
 	overLimit    map[string]bool
 	onlineIPs    map[string]map[string]struct{}
 	ipLastActive map[string]map[string]time.Time
@@ -446,8 +448,8 @@ func cloneUserRecords(source map[string]userRecord) map[string]userRecord {
 	return cloned
 }
 
-func cloneUserTraffic(source map[string]*userTraffic) map[string]*userTraffic {
-	cloned := make(map[string]*userTraffic, len(source))
+func cloneUserTraffic(source map[int]*userTraffic) map[int]*userTraffic {
+	cloned := make(map[int]*userTraffic, len(source))
 	for key, value := range source {
 		if value == nil {
 			cloned[key] = nil
@@ -567,23 +569,29 @@ func (h *Hysteria2Service) applyNodeRateLimitLocked(nodeLimit uint64) {
 // It returns a snapshot of the per-user traffic that was reported so that
 // callers can restore the counters if reporting fails, avoiding silent
 // loss of usage data.
-func (h *Hysteria2Service) collectUsage() ([]api.UserTraffic, []api.OnlineUser, map[string]userTraffic) {
+func (h *Hysteria2Service) collectUsage() ([]api.UserTraffic, []api.OnlineUser, map[int]userTraffic) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
 	// snapshot keeps a copy of the counters that are being reported in this
 	// cycle so that userMonitorContext can restore them on report failure.
-	snapshot := make(map[string]userTraffic)
+	snapshot := make(map[int]userTraffic)
 	var uts []api.UserTraffic
-	for uuid, t := range h.traffic {
-		user, ok := h.users[uuid]
+	for uid, t := range h.traffic {
+		// The counter survives while the UID is absent from the list; it is
+		// collected again after the UID returns, even with another credential.
+		credential, ok := h.uidCredentials[uid]
+		if !ok {
+			continue
+		}
+		user, ok := h.users[credential]
 		if !ok {
 			continue
 		}
 		if t.Upload == 0 && t.Download == 0 {
 			continue
 		}
-		snapshot[uuid] = userTraffic{
+		snapshot[uid] = userTraffic{
 			Upload:   t.Upload,
 			Download: t.Download,
 		}
@@ -632,7 +640,7 @@ func (h *Hysteria2Service) collectUsage() ([]api.UserTraffic, []api.OnlineUser, 
 // restoreTraffic merges a previously captured snapshot back into the
 // in-memory counters. This is used when ReportUserTraffic fails so that
 // the usage data can be retried in a later reporting cycle.
-func (h *Hysteria2Service) restoreTraffic(snapshot map[string]userTraffic) {
+func (h *Hysteria2Service) restoreTraffic(snapshot map[int]userTraffic) {
 	if len(snapshot) == 0 {
 		return
 	}
@@ -640,11 +648,11 @@ func (h *Hysteria2Service) restoreTraffic(snapshot map[string]userTraffic) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	for uuid, snap := range snapshot {
-		counter, ok := h.traffic[uuid]
+	for uid, snap := range snapshot {
+		counter, ok := h.traffic[uid]
 		if !ok || counter == nil {
 			counter = &userTraffic{}
-			h.traffic[uuid] = counter
+			h.traffic[uid] = counter
 		}
 		counter.Upload = trafficstats.Add(counter.Upload, uint64(snap.Upload))
 		counter.Download = trafficstats.Add(counter.Download, uint64(snap.Download))

@@ -66,14 +66,14 @@ func BenchmarkTrafficAccountingIsolated5000Users(b *testing.B) {
 func benchmarkTrafficService(userCount int) (*Hysteria2Service, []string) {
 	service := &Hysteria2Service{
 		users:   make(map[string]userRecord, userCount),
-		traffic: make(map[string]*userTraffic, userCount),
+		traffic: make(map[int]*userTraffic, userCount),
 	}
 	userKeys := make([]string, userCount)
 	for i := range userKeys {
 		key := fmt.Sprintf("user-%04d", i)
 		userKeys[i] = key
 		service.users[key] = userRecord{UID: i + 1}
-		service.traffic[key] = &userTraffic{}
+		service.traffic[i+1] = &userTraffic{}
 	}
 	return service, userKeys
 }

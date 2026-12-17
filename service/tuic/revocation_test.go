@@ -129,7 +129,7 @@ func TestTUICRemovalReleasesGlobalLeases(t *testing.T) {
 	}
 }
 
-func TestTUICRotationKeepsEstablishedStreamsAndMetersUnderCurrentCredential(t *testing.T) {
+func TestTUICRotationKeepsEstablishedStreamsAndMetersUnderUID(t *testing.T) {
 	users := []api.UserInfo{
 		{UID: 101, UUID: "uuid-old", Email: "a@example.test"},
 		{UID: 102, UUID: "uuid-b", Email: "b@example.test"},
@@ -158,14 +158,10 @@ func TestTUICRotationKeepsEstablishedStreamsAndMetersUnderCurrentCredential(t *t
 	}
 
 	svc.mu.RLock()
-	current := svc.traffic["uuid-new"]
-	stale := svc.traffic["uuid-old"]
+	uidTraffic := svc.traffic[101]
 	svc.mu.RUnlock()
-	if current == nil || current.Download != 3 {
-		t.Fatalf("current credential traffic = %#v, want 3 bytes from old and new streams", current)
-	}
-	if stale != nil && stale.Download != 0 {
-		t.Fatalf("rotated-out credential received new traffic: %#v", stale)
+	if uidTraffic == nil || uidTraffic.Download != 3 {
+		t.Fatalf("UID traffic = %#v, want 3 bytes from old and new streams", uidTraffic)
 	}
 }
 
