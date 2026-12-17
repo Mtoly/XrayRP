@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/Mtoly/XrayRP/api"
+	"github.com/Mtoly/XrayRP/service"
 )
 
 type userListDiff struct {
@@ -18,19 +19,11 @@ type userIdentityKey struct {
 	Email string
 }
 
-// validateUniqueUserUIDs rejects a panel user list that maps two credentials
-// to the same runtime user key; applying it would make one row silently
-// replace the other.
+// validateUniqueUserUIDs keeps the controller's historical error prefix while
+// sharing the duplicate-UID rule with the specialized runtimes.
 func validateUniqueUserUIDs(users *[]api.UserInfo) error {
-	if users == nil {
-		return nil
-	}
-	seen := make(map[int]struct{}, len(*users))
-	for _, user := range *users {
-		if _, exists := seen[user.UID]; exists {
-			return fmt.Errorf("controller: duplicate UID %d in panel user list", user.UID)
-		}
-		seen[user.UID] = struct{}{}
+	if err := service.ValidateUniqueUserUIDs(users); err != nil {
+		return fmt.Errorf("controller: %w", err)
 	}
 	return nil
 }

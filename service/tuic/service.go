@@ -191,6 +191,9 @@ func (s *TuicService) StartContext(parent context.Context) (err error) {
 	if err != nil {
 		return fail(err)
 	}
+	if err := service.ValidateUniqueUserUIDs(userInfo); err != nil {
+		return fail(err)
+	}
 	if userInfo == nil || len(*userInfo) == 0 {
 		s.logger.Warn("No users found for TUIC node, authentication may fail")
 	} else {

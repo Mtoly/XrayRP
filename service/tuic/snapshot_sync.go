@@ -59,6 +59,12 @@ func (s *TuicService) syncUserSnapshotContext(ctx context.Context) error {
 		return err
 	}
 	defer s.reloadMu.Unlock()
+	if err := service.ValidateUniqueUserUIDs(users); err != nil {
+		if s.logger != nil {
+			s.logger.Warn(fmt.Sprintf("TUIC user list rejected: %v", err))
+		}
+		return err
+	}
 	if err := s.syncUsers(users); err != nil {
 		return fmt.Errorf("apply TUIC users: %w", err)
 	}
@@ -126,6 +132,10 @@ func (s *TuicService) recordSnapshotSyncResult(result specialruntime.SnapshotSyn
 		return
 	}
 	s.health.RecordFailure(service.FailureStageSync, result.FinishedAt)
+	if service.IsOnlyDuplicateUserUID(result.Err) {
+		// syncUserSnapshotContext already logged the specific rejection reason.
+		return
+	}
 	if s.logger != nil {
 		s.logger.Warn("TUIC snapshot sync failed; polling will retry")
 	}

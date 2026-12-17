@@ -191,6 +191,9 @@ func (s *AnyTLSService) StartContext(parent context.Context) (err error) {
 	if err != nil {
 		return fail(err)
 	}
+	if err := service.ValidateUniqueUserUIDs(userInfo); err != nil {
+		return fail(err)
+	}
 
 	startupUsers := s.buildCandidateUserState(userInfo, nodeInfo)
 	boxInstance, inboundTag, err := s.buildRuntime(runtimeBuildSpec{
