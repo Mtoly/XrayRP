@@ -24,6 +24,33 @@ func (err duplicateUserUIDError) Is(target error) bool {
 	return target == ErrDuplicateUserUID
 }
 
+// IsOnlyDuplicateUserUID reports whether err consists solely of the
+// duplicate-UID rejection already logged at the user-list input boundary.
+// A joined snapshot error that also carries another failure returns false so
+// that failure keeps its generic retry warning.
+func IsOnlyDuplicateUserUID(err error) bool {
+	if err == nil {
+		return false
+	}
+	switch wrapped := err.(type) {
+	case interface{ Unwrap() []error }:
+		children := wrapped.Unwrap()
+		if len(children) == 0 {
+			return false
+		}
+		for _, child := range children {
+			if !IsOnlyDuplicateUserUID(child) {
+				return false
+			}
+		}
+		return true
+	case interface{ Unwrap() error }:
+		return IsOnlyDuplicateUserUID(wrapped.Unwrap())
+	default:
+		return errors.Is(err, ErrDuplicateUserUID)
+	}
+}
+
 // ValidateUniqueUserUIDs rejects a panel user list that maps two rows to the
 // same UID. Ordinary and specialized runtimes key users by UID, so applying
 // such a list would make one row silently replace the other; the whole list is

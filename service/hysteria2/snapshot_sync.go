@@ -126,7 +126,7 @@ func (h *Hysteria2Service) recordSnapshotSyncResult(result specialruntime.Snapsh
 		return
 	}
 	h.health.RecordFailure(service.FailureStageSync, result.FinishedAt)
-	if errors.Is(result.Err, service.ErrDuplicateUserUID) {
+	if service.IsOnlyDuplicateUserUID(result.Err) {
 		// syncUserSnapshotContext already logged the specific rejection reason.
 		return
 	}

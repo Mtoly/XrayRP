@@ -132,7 +132,7 @@ func (s *TuicService) recordSnapshotSyncResult(result specialruntime.SnapshotSyn
 		return
 	}
 	s.health.RecordFailure(service.FailureStageSync, result.FinishedAt)
-	if errors.Is(result.Err, service.ErrDuplicateUserUID) {
+	if service.IsOnlyDuplicateUserUID(result.Err) {
 		// syncUserSnapshotContext already logged the specific rejection reason.
 		return
 	}

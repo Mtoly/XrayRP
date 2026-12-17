@@ -2,6 +2,7 @@ package service
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -29,4 +30,33 @@ func TestValidateUniqueUserUIDs(t *testing.T) {
 			t.Fatalf("ValidateUniqueUserUIDs() error = %v, want ErrDuplicateUserUID", err)
 		}
 	})
+}
+
+func TestIsOnlyDuplicateUserUID(t *testing.T) {
+	duplicateUID := func(t *testing.T) error {
+		t.Helper()
+		users := []api.UserInfo{{UID: 0, UUID: "uuid-a"}, {UID: 0, UUID: "uuid-b"}}
+		return ValidateUniqueUserUIDs(&users)
+	}
+	other := errors.New("refresh rules: panel unavailable")
+
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "nil", err: nil, want: false},
+		{name: "duplicate only", err: duplicateUID(t), want: true},
+		{name: "wrapped duplicate", err: fmt.Errorf("apply users: %w", duplicateUID(t)), want: true},
+		{name: "joined duplicate only", err: errors.Join(duplicateUID(t)), want: true},
+		{name: "joined with other failure", err: errors.Join(duplicateUID(t), other), want: false},
+		{name: "other only", err: other, want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := IsOnlyDuplicateUserUID(tc.err); got != tc.want {
+				t.Fatalf("IsOnlyDuplicateUserUID(%v) = %v, want %v", tc.err, got, tc.want)
+			}
+		})
+	}
 }
