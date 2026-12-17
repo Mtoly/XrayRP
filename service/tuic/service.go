@@ -61,8 +61,8 @@ func New(apiClient PanelClient, cfg *controller.Config) *TuicService {
 		rules:                rule.New(),
 		users:                make(map[string]userRecord),
 		traffic:              make(map[string]*userTraffic),
-		onlineIPs:            make(map[string]map[string]struct{}),
-		ipLastActive:         make(map[string]map[string]time.Time),
+		onlineIPs:            make(map[int]map[string]struct{}),
+		ipLastActive:         make(map[int]map[string]time.Time),
 	}
 	serviceRuntime.initializeSnapshotSyncCoordinator()
 	return serviceRuntime
@@ -452,11 +452,13 @@ func (s *TuicService) CloseContext(parent context.Context) error {
 	s.globalAdmission = nil
 	s.users = make(map[string]userRecord)
 	s.traffic = make(map[string]*userTraffic)
-	s.onlineIPs = make(map[string]map[string]struct{})
-	s.ipLastActive = make(map[string]map[string]time.Time)
+	s.onlineIPs = make(map[int]map[string]struct{})
+	s.ipLastActive = make(map[int]map[string]time.Time)
 	s.connections = nil
 	s.authUsers = nil
-	s.rateLimiters = nil
+	s.rateSlots = nil
+	s.uidCredentials = nil
+	s.liveConns = nil
 	s.mu.Unlock()
 	s.lifecycleMu.Unlock()
 	// The runtime is fully stopped, so no new connection can acquire a lease.

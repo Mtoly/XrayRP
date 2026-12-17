@@ -19,31 +19,32 @@ func admissionHost(remote string) string {
 	return remote
 }
 
-// releaseConnection drops one local reference. The caller closes the
-// connection's global lease separately, outside the service mutex.
-func (s *TuicService) releaseConnection(user, host string, device *deviceConnections) {
+// releaseConnection drops one local reference for the UID. Device state is
+// keyed by UID so all credentials of one user share a single quota. The caller
+// closes the connection's global lease separately, outside the service mutex.
+func (s *TuicService) releaseConnection(uid int, host string, device *deviceConnections) {
 	if device == nil {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.connections[user][host] != device {
+	if s.connections[uid][host] != device {
 		return
 	}
 	device.count--
 	if device.count > 0 {
 		return
 	}
-	delete(s.connections[user], host)
-	if len(s.connections[user]) == 0 {
-		delete(s.connections, user)
+	delete(s.connections[uid], host)
+	if len(s.connections[uid]) == 0 {
+		delete(s.connections, uid)
 	}
-	delete(s.onlineIPs[user], host)
-	if len(s.onlineIPs[user]) == 0 {
-		delete(s.onlineIPs, user)
+	delete(s.onlineIPs[uid], host)
+	if len(s.onlineIPs[uid]) == 0 {
+		delete(s.onlineIPs, uid)
 	}
-	delete(s.ipLastActive[user], host)
-	if len(s.ipLastActive[user]) == 0 {
-		delete(s.ipLastActive, user)
+	delete(s.ipLastActive[uid], host)
+	if len(s.ipLastActive[uid]) == 0 {
+		delete(s.ipLastActive, uid)
 	}
 }

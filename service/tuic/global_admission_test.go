@@ -10,7 +10,6 @@ import (
 	"github.com/Mtoly/XrayRP/api"
 	commonlimiter "github.com/Mtoly/XrayRP/common/limiter"
 	"github.com/Mtoly/XrayRP/service/controller"
-	"golang.org/x/time/rate"
 )
 
 type fakeAdmissionAcquire struct {
@@ -126,12 +125,13 @@ func globalAdmissionTestService(t *testing.T, admission globalAdmission, limits 
 	svc.globalAdmission = admission
 	svc.users = make(map[string]userRecord)
 	svc.traffic = make(map[string]*userTraffic)
-	svc.onlineIPs = make(map[string]map[string]struct{})
-	svc.ipLastActive = make(map[string]map[string]time.Time)
-	svc.rateLimiters = make(map[string]*rate.Limiter)
+	svc.onlineIPs = make(map[int]map[string]struct{})
+	svc.ipLastActive = make(map[int]map[string]time.Time)
+	svc.rateSlots = make(map[int]*userRate)
 	for key, limit := range limits {
 		svc.users[key] = userRecord{UID: 17, DeviceLimit: limit}
 	}
+	svc.uidCredentials = buildUIDCredentials(svc.users)
 	return svc
 }
 
@@ -177,15 +177,15 @@ func TestGlobalAdmissionAcquiresByUIDAndCommitsPerConnection(t *testing.T) {
 		t.Fatalf("first lease closes = %d, want 1", closes)
 	}
 	svc.mu.RLock()
-	_, stillOnline := svc.onlineIPs["user"]["192.0.2.1"]
+	_, stillOnline := svc.onlineIPs[17]["192.0.2.1"]
 	svc.mu.RUnlock()
 	if !stillOnline {
 		t.Fatal("closing one of two connections released the shared local slot")
 	}
-	svc.releaseConnection("user", "192.0.2.1", device)
-	svc.releaseConnection("user", "192.0.2.1", device)
+	svc.releaseConnection(17, "192.0.2.1", device)
+	svc.releaseConnection(17, "192.0.2.1", device)
 	svc.mu.RLock()
-	_, retained := svc.onlineIPs["user"]["192.0.2.1"]
+	_, retained := svc.onlineIPs[17]["192.0.2.1"]
 	svc.mu.RUnlock()
 	if retained {
 		t.Fatal("last local release retained the shared slot")
@@ -281,7 +281,7 @@ func TestCloseStopsConnectionLeaseAndManager(t *testing.T) {
 	svc.state = stateRunning
 	conn := trackDeviceTestConnection(svc, "192.0.2.1", false)
 	svc.mu.Lock()
-	stored := svc.connections["user"]["192.0.2.1"]
+	stored := svc.connections[17]["192.0.2.1"]
 	svc.mu.Unlock()
 	if stored == nil {
 		t.Fatal("connection did not create a reservation")
@@ -461,9 +461,8 @@ func TestGlobalAdmissionAbortsWhenPolicyChangesDuringAcquire(t *testing.T) {
 		svc.applyUserStateLocked(userState{
 			users:        map[string]userRecord{"user": {UID: 17, DeviceLimit: 5}},
 			traffic:      make(map[string]*userTraffic),
-			onlineIPs:    make(map[string]map[string]struct{}),
-			ipLastActive: make(map[string]map[string]time.Time),
-			rateLimiters: make(map[string]*rate.Limiter),
+			onlineIPs:    make(map[int]map[string]struct{}),
+			ipLastActive: make(map[int]map[string]time.Time),
 		})
 		svc.mu.Unlock()
 	}
