@@ -72,6 +72,10 @@ _Avoid_: session kill on poll, rollback close, per-credential ban
 An AnyTLS or TUIC runtime treats every credential of one UID as an alias of one user: metering, online reporting, the effective rate limit, and the device quota attach to the UID rather than the credential. A same-UID rotation keeps established streams alive, meters post-rotation bytes under the current credential, and updates the shared limit in place. AnyTLS UUID and Passwd are such aliases.
 _Avoid_: per-credential counters, limiter per authentication key, reconnect on rotate
 
+**Duplicate UID rejection**:
+A panel user list that maps two rows to the same UID is rejected as a whole at every user-list input boundary: controller startup and snapshot apply, and the AnyTLS, TUIC, and Hysteria2 startup and user snapshot paths share one row-level UID check. A rejected list changes nothing: no applied list update, no commit or ETag advance, no revocation, and no limit, quota, or metering change; the previous list stays in force and the next poll retries. A single row may carry several credentials (AnyTLS and Hysteria2 UUID/Passwd aliases, TUIC UUID+Password pair); only two rows sharing a UID are rejected, including two identical rows, and UID 0 follows the same rule.
+_Avoid_: first-row-wins dedupe, credential dedupe, partial apply
+
 **HTTP panel device-count admission**:
 The ordinary Xray limiter's conservative cross-node quota when a NewV2board/Xboard alive snapshot contains device counts. A successful HTTP online report creates a detached receipt `R`; only a following valid full snapshot on the same cycle may pair it with panel count `C`. The estimated occupancy is `C + |P|`, where `P` contains distinct locally admitted IPs not covered by that pair. The same source IP occupies one slot across credential aliases for a UID, while each distinct IP consumes one slot of that UID's remaining headroom; aliases for the same UID share that headroom. Tracked local IPs remain allowed. Real local observations are distinct from panel-only IP-list seeds.
 
