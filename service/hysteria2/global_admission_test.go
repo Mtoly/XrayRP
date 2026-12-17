@@ -138,7 +138,8 @@ func newGlobalTestService(t *testing.T) *globalTestService {
 		"credential-a": {UID: 17, DeviceLimit: 2},
 		"credential-b": {UID: 18, DeviceLimit: 1},
 	}
-	svc.traffic = make(map[string]*userTraffic)
+	svc.traffic = make(map[int]*userTraffic)
+	svc.uidCredentials = buildUIDCredentials(svc.users)
 	svc.rateLimiters = make(map[string]*rate.Limiter)
 	svc.globalAdmission = admission
 	return &globalTestService{svc: svc, admission: admission}
@@ -401,7 +402,7 @@ func TestGlobalTrafficAndAuditResolveSessionIdentity(t *testing.T) {
 
 	(&hyTrafficLogger{svc: g.svc}).LogTraffic(session, 5, 7)
 	g.svc.mu.RLock()
-	counter := g.svc.traffic["credential-a"]
+	counter := g.svc.traffic[17]
 	g.svc.mu.RUnlock()
 	if counter == nil || counter.Upload != 5 || counter.Download != 7 {
 		t.Fatalf("session traffic %#v, want user traffic counters", counter)
@@ -434,7 +435,7 @@ func TestGlobalSetUsersPublishesAllKnownUsers(t *testing.T) {
 func TestLocalAuthUnchangedWithoutGlobalAdmission(t *testing.T) {
 	svc := New(&configurablePanelClient{}, &controller.Config{})
 	svc.users = map[string]userRecord{"credential-a": {UID: 17, DeviceLimit: 1}}
-	svc.traffic = make(map[string]*userTraffic)
+	svc.traffic = make(map[int]*userTraffic)
 
 	ok, id := (&hyAuthenticator{svc: svc}).Authenticate(
 		&net.UDPAddr{IP: net.ParseIP("192.0.2.1"), Port: 5000}, "credential-a", 0)

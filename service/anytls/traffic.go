@@ -73,7 +73,7 @@ func (s *AnyTLSService) cloneCandidateUserState() userState {
 
 	state := userState{
 		users:        make(map[string]userRecord, len(s.users)),
-		traffic:      make(map[string]*userTraffic, len(s.traffic)),
+		traffic:      make(map[int]*userTraffic, len(s.traffic)),
 		onlineIPs:    make(map[int]map[string]struct{}, len(s.onlineIPs)),
 		ipLastActive: make(map[int]map[string]time.Time, len(s.ipLastActive)),
 		authUsers:    append([]option.AnyTLSUser(nil), s.authUsers...),
@@ -114,7 +114,7 @@ func (s *AnyTLSService) authUsersSnapshot() []option.AnyTLSUser {
 
 func reconcileUserState(userInfo []api.UserInfo, nodeLimit uint64, state userState) userState {
 	if state.traffic == nil {
-		state.traffic = make(map[string]*userTraffic)
+		state.traffic = make(map[int]*userTraffic)
 	}
 	if state.onlineIPs == nil {
 		state.onlineIPs = make(map[int]map[string]struct{})
@@ -137,17 +137,17 @@ func reconcileUserState(userInfo []api.UserInfo, nodeLimit uint64, state userSta
 
 		limits[rec.UID] = determineRate(nodeLimit, u.SpeedLimit)
 
-		// UUID and Passwd are aliases of one user. Both authenticate through
-		// sing-anytls; metering, throttling and device quota are keyed by UID.
+		// Pending traffic belongs to the UID, not to the credential that
+		// happened to carry it. UUID and Passwd remain authentication aliases.
+		if _, ok := state.traffic[rec.UID]; !ok {
+			state.traffic[rec.UID] = &userTraffic{}
+		}
 		for _, k := range []string{u.UUID, u.Passwd} {
 			if k == "" {
 				continue
 			}
 			if _, ok := newUsers[k]; !ok {
 				newUsers[k] = rec
-			}
-			if _, ok := state.traffic[k]; !ok {
-				state.traffic[k] = &userTraffic{}
 			}
 		}
 
@@ -229,15 +229,17 @@ func (s *AnyTLSService) recordTraffic(uid int, up, down uint64, host string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	key, ok := s.uidCredentials[uid]
-	if !ok {
+	// Only currently admitted UIDs meter new traffic. Pending counters of
+	// UIDs that temporarily leave the list are kept untouched below and are
+	// collected again if the UID returns.
+	if _, ok := s.uidCredentials[uid]; !ok {
 		return
 	}
 
-	t, ok := s.traffic[key]
+	t, ok := s.traffic[uid]
 	if !ok {
 		t = &userTraffic{}
-		s.traffic[key] = t
+		s.traffic[uid] = t
 	}
 	t.Upload = trafficstats.Add(t.Upload, up)
 	t.Download = trafficstats.Add(t.Download, down)
@@ -445,21 +447,27 @@ func (s *AnyTLSService) allowConnection(ctx context.Context, uuid, ip string) (*
 	return device, lease, true
 }
 
-func (s *AnyTLSService) collectUsage() ([]api.UserTraffic, []api.OnlineUser, map[string]userTraffic) {
+func (s *AnyTLSService) collectUsage() ([]api.UserTraffic, []api.OnlineUser, map[int]userTraffic) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	snapshot := make(map[string]userTraffic)
+	snapshot := make(map[int]userTraffic)
 	var uts []api.UserTraffic
-	for uuid, t := range s.traffic {
-		user, ok := s.users[uuid]
+	for uid, t := range s.traffic {
+		// The counter survives while the UID is absent from the list; it is
+		// collected again after the UID returns, even with another credential.
+		credential, ok := s.uidCredentials[uid]
+		if !ok {
+			continue
+		}
+		user, ok := s.users[credential]
 		if !ok {
 			continue
 		}
 		if t.Upload == 0 && t.Download == 0 {
 			continue
 		}
-		snapshot[uuid] = userTraffic{
+		snapshot[uid] = userTraffic{
 			Upload:   t.Upload,
 			Download: t.Download,
 		}
@@ -490,7 +498,7 @@ func (s *AnyTLSService) collectUsage() ([]api.UserTraffic, []api.OnlineUser, map
 	return uts, online, snapshot
 }
 
-func (s *AnyTLSService) restoreTraffic(snapshot map[string]userTraffic) {
+func (s *AnyTLSService) restoreTraffic(snapshot map[int]userTraffic) {
 	if len(snapshot) == 0 {
 		return
 	}
@@ -498,11 +506,11 @@ func (s *AnyTLSService) restoreTraffic(snapshot map[string]userTraffic) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	for uuid, snap := range snapshot {
-		counter, ok := s.traffic[uuid]
+	for uid, snap := range snapshot {
+		counter, ok := s.traffic[uid]
 		if !ok || counter == nil {
 			counter = &userTraffic{}
-			s.traffic[uuid] = counter
+			s.traffic[uid] = counter
 		}
 		counter.Upload = trafficstats.Add(counter.Upload, uint64(snap.Upload))
 		counter.Download = trafficstats.Add(counter.Download, uint64(snap.Download))

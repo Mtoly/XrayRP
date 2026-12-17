@@ -70,7 +70,7 @@ func BenchmarkTrafficAccountingIsolated5000Users(b *testing.B) {
 
 func benchmarkTrafficService(userCount int) (*AnyTLSService, []string) {
 	service := &AnyTLSService{
-		traffic:        make(map[string]*userTraffic, userCount),
+		traffic:        make(map[int]*userTraffic, userCount),
 		onlineIPs:      make(map[int]map[string]struct{}, userCount),
 		ipLastActive:   make(map[int]map[string]time.Time, userCount),
 		uidCredentials: make(map[int]string, userCount),
@@ -80,7 +80,7 @@ func benchmarkTrafficService(userCount int) (*AnyTLSService, []string) {
 		key := fmt.Sprintf("user-%04d", i)
 		userKeys[i] = key
 		service.uidCredentials[i] = key
-		service.traffic[key] = &userTraffic{}
+		service.traffic[i] = &userTraffic{}
 		service.onlineIPs[i] = map[string]struct{}{"192.0.2.1": {}}
 		service.ipLastActive[i] = map[string]time.Time{"192.0.2.1": time.Unix(1, 0)}
 	}

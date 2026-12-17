@@ -178,7 +178,7 @@ type Hysteria2Service struct {
 
 	mu           sync.RWMutex
 	users        map[string]userRecord           // uuid -> user
-	traffic      map[string]*userTraffic         // uuid -> counters
+	traffic      map[int]*userTraffic            // uid -> pending counters
 	overLimit    map[string]bool                 // uuid -> over device limit
 	onlineIPs    map[string]map[string]struct{}  // uuid -> set of IPs
 	ipLastActive map[string]map[string]time.Time // uuid -> ip -> last active time
@@ -201,7 +201,7 @@ type Hysteria2Service struct {
 	committedUIDs map[int]struct{}
 
 	// uidCredentials indexes each admitted UID to the credential key that owns
-	// its current traffic counter and limiter. Sessions opened with a
+	// its current limiter and online identity. Sessions opened with a
 	// credential that later rotated out resolve their usage through this index.
 	uidCredentials map[int]string
 

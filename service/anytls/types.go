@@ -117,7 +117,7 @@ type AnyTLSService struct {
 	mu             sync.RWMutex
 	connections    map[int]map[string]*deviceConnections // uid -> live connection ownership, not a candidate snapshot
 	users          map[string]userRecord                 // authKey -> user
-	traffic        map[string]*userTraffic               // authKey -> counters
+	traffic        map[int]*userTraffic                  // uid -> pending counters
 	onlineIPs      map[int]map[string]struct{}           // uid -> set of IPs
 	ipLastActive   map[int]map[string]time.Time          // uid -> ip -> last active time
 	authUsers      []option.AnyTLSUser                   // users for sing-anytls authentication
@@ -148,7 +148,7 @@ type userRecord struct {
 
 type userState struct {
 	users        map[string]userRecord
-	traffic      map[string]*userTraffic
+	traffic      map[int]*userTraffic
 	onlineIPs    map[int]map[string]struct{}
 	ipLastActive map[int]map[string]time.Time
 	authUsers    []option.AnyTLSUser
