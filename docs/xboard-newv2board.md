@@ -324,7 +324,7 @@ Authentication failures, server failures, malformed successful responses, and tr
 
 Across ordinary Xray nodes and the standalone AnyTLS, TUIC, and Hysteria2 runtimes, a panel user list that maps two or more rows to the same UID (including identical rows or `UID: 0`) is rejected as a whole at both startup and snapshot sync.
 
-- A rejected snapshot leaves the previously applied user list, ETag, live connections, limits, device quotas, and traffic counters unchanged and retries on subsequent polls. Once the panel returns a valid list, sync recovers without restarting the node.
+- At startup, a duplicate-UID user list fails startup and returns an error. During runtime snapshot sync, a rejected snapshot leaves the previously applied user list, ETag, live connections, limits, device quotas, and traffic counters unchanged and retries on subsequent polls; once the panel returns a valid list, sync recovers without restarting the node.
 - A single user row with multiple credentials (AnyTLS or Hysteria2 `UUID` and `Passwd` aliases, or a TUIC `UUID` and `Password` pair) is valid and is not treated as a duplicate UID.
 
 ### User revocation and same-UID credential rotation
@@ -337,8 +337,8 @@ User revocation runs only after a user-list snapshot commits (including a legal 
 
 ### Traffic accounting boundaries
 
-- Ordinary Xray nodes meter traffic under Xray stats keys derived from `<nodeTag>|<UID>` (independent of panel email) and subtract only reported bytes after a successful report.
-- AnyTLS, TUIC, and Hysteria2 key pending traffic counters and failed-report restoration snapshots by UID (`map[int]*userTraffic`) while keeping credentials as authentication keys. Multiple credentials for the same UID aggregate into at most one `uid -> [upload, download]` entry per reporting cycle, and pending usage survives same-UID credential rotation as well as report failures interleaved with rotation.
+- Ordinary Xray nodes meter traffic under Xray stats keys derived from `<nodeTag>|<UID>` (independent of panel email). When traffic upload is enabled, only the sampled bytes are subtracted after a successful report (retaining counters on report failure and leaving concurrent in-flight traffic intact); when `DisableUploadTraffic` is enabled, upload is skipped, but the cycle's sampled bytes are still subtracted.
+- AnyTLS, TUIC, and Hysteria2 key pending traffic counters and failed-report restoration snapshots by UID (`map[int]*userTraffic`) while keeping credentials as authentication keys. Multiple credentials for the same UID aggregate into at most one `uid -> [upload, download]` entry per reporting cycle, and pending usage survives same-UID credential rotation as well as report failures interleaved with rotation. When `DisableUploadTraffic` is enabled, upload is skipped, but the cycle's collected counters for active UIDs are still consumed rather than restored.
 - Pending counters for a temporarily absent UID remain in memory and are collected again if the UID returns (even with a different credential), but are not reported while the UID stays absent.
 - Pending traffic is not flushed on graceful shutdown or crash, and HTTP traffic reporting is not end-to-end idempotent across transport or cross-cycle retries.
 
