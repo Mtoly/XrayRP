@@ -318,6 +318,30 @@ XrayRP first attempts `/api/v2/server/report` for node status, online-user, and 
 
 Authentication failures, server failures, malformed successful responses, and transport errors are returned instead of being hidden by fallback.
 
+## User synchronization, revocation, and traffic accounting
+
+### Duplicate UID rejection
+
+Across ordinary Xray nodes and the standalone AnyTLS, TUIC, and Hysteria2 runtimes, a panel user list that maps two or more rows to the same UID (including identical rows or `UID: 0`) is rejected as a whole at both startup and snapshot sync.
+
+- A rejected snapshot leaves the previously applied user list, ETag, live connections, limits, device quotas, and traffic counters unchanged and retries on subsequent polls. Once the panel returns a valid list, sync recovers without restarting the node.
+- A single user row with multiple credentials (AnyTLS or Hysteria2 `UUID` and `Passwd` aliases, or a TUIC `UUID` and `Password` pair) is valid and is not treated as a duplicate UID.
+
+### User revocation and same-UID credential rotation
+
+User revocation runs only after a user-list snapshot commits (including a legal empty list); failed or uncommitted fetches and rollbacks do not close live connections. Re-adding a previously removed UID admits sessions again on the next committed sync without restarting the runtime.
+
+- **Ordinary Xray nodes**: Active forwarding links tracked on the node's managed data path (`dataPathWrapper`) are closed when a user's UID is absent from the committed list, without rebuilding the inbound. When a user's credential rotates under the same UID (`<nodeTag>|<UID>`), established managed forwarding links stay open. Proactive closing of *existing* connections applies only to the managed forwarding path; see [Route and outbound compatibility](#route-and-outbound-compatibility) for custom `OutboundConfigPath` behavior.
+- **AnyTLS and TUIC**: Admitted streams and associations whose UID is absent from the committed list are closed outside the service lock after commit. Local device quotas, online-IP tracking, and effective speed-limit slots are keyed by UID, so a same-UID credential rotation keeps established streams alive, shares one quota across credentials of that UID, and updates speed limits in place.
+- **Hysteria2**: Traced streams of absent UIDs are closed outside the service lock after commit, and subsequent traffic callbacks or newly opened streams for absent UIDs are rejected/closed. A same-UID credential rotation keeps established sessions admitted, meters post-rotation bytes by UID, and applies the UID's current rate limiter. Local (non-Redis) online-IP tracking and local device limits remain keyed per credential; Redis global admission is keyed by UID.
+
+### Traffic accounting boundaries
+
+- Ordinary Xray nodes meter traffic under Xray stats keys derived from `<nodeTag>|<UID>` (independent of panel email) and subtract only reported bytes after a successful report.
+- AnyTLS, TUIC, and Hysteria2 key pending traffic counters and failed-report restoration snapshots by UID (`map[int]*userTraffic`) while keeping credentials as authentication keys. Multiple credentials for the same UID aggregate into at most one `uid -> [upload, download]` entry per reporting cycle, and pending usage survives same-UID credential rotation as well as report failures interleaved with rotation.
+- Pending counters for a temporarily absent UID remain in memory and are collected again if the UID returns (even with a different credential), but are not reported while the UID stays absent.
+- Pending traffic is not flushed on graceful shutdown or crash, and HTTP traffic reporting is not end-to-end idempotent across transport or cross-cycle retries.
+
 ## Route and outbound compatibility
 
 XrayRP normalizes the supported Xboard UniProxy route/outbound subset into `PanelRoutePolicy`:
@@ -333,6 +357,8 @@ Include and exclude filters currently use exact, prefix, or substring matching. 
 Managed-node handoff also fails closed when the target handler is missing, has a mismatched tag, is not a managed data-path wrapper, or would recurse into the current wrapper. This prevents route selection from bypassing node limiter and rule enforcement.
 
 Custom `OutboundConfigPath` files are validated by the pinned Xray-core. Starting with upstream `v26.10.31`, the unencrypted VLESS/Trojan exception for IP destinations is limited to private, loopback, and link-local unicast addresses. Shared (`100.64.0.0/10`), benchmark (`198.18.0.0/15`), and documentation ranges are no longer exempt: use TLS or supported VLESS encryption. The upstream private-domain exception remains. An invalid custom outbound prevents startup; XrayRP does not bypass that validation. Managed `freedom` outbounds are unaffected.
+
+Proactive revocation of **existing** connections for removed users on ordinary Xray nodes applies only to connections dispatched through the node's managed data-path wrapper (`dataPathWrapper`). If a node's routing configuration sends traffic directly to a custom outbound defined in `OutboundConfigPath` instead of the managed forwarding path, already established connections on that custom outbound are not proactively closed when the user is removed from the panel list. **New** connections from removed users are still rejected at inbound authentication (for example, `invalid user`). Existing custom `OutboundConfigPath` compatibility behavior is unchanged.
 
 ### Managed `freedom` final-rule exceptions (`FreedomAllowIPs`)
 
@@ -355,7 +381,7 @@ ControllerConfig:
 - **Minimal scope**: List only the exact prefixes required by your deployment. Do not configure broad catch-all ranges such as `0.0.0.0/0` or `::/0`.
 - **Multi-IP DNS semantics**: When a domain resolves to multiple addresses, Xray-core's existing per-IP final-rule evaluation remains unchanged; matching one allowed CIDR does not unconditionally bypass blocking if another resolved address hits a block rule.
 - **Non-goals and runtime limits**: `FreedomAllowIPs` does not create fake-IP mappings, perform NAT64 translation, or configure host routing. It applies only to XrayRP-managed Xray `freedom` outbounds and does not apply to standalone AnyTLS, TUIC, or Hysteria2 runtimes.
-- **Prefer managed `FreedomAllowIPs` over `OutboundConfigPath`**: Configuring `FreedomAllowIPs` keeps traffic on XrayRP's managed `freedom` outbound wrapped by `dataPathWrapper` (preserving speed limits, device admission, audit rules, and traffic accounting). Registering an extra `freedom` outbound through `OutboundConfigPath` is discouraged for this use case because custom outbounds loaded at core initialization can alter default handler selection and bypass managed data-path enforcement.
+- **Prefer managed `FreedomAllowIPs` over `OutboundConfigPath`**: Configuring `FreedomAllowIPs` keeps traffic on XrayRP's managed `freedom` outbound wrapped by `dataPathWrapper` (preserving speed limits, device admission, audit rules, active user revocation, and traffic accounting). Registering an extra `freedom` outbound through `OutboundConfigPath` is discouraged for this use case because custom outbounds loaded at core initialization can alter default handler selection and bypass managed data-path enforcement.
 
 ## VLESS, Trojan, REALITY, and XHTTP
 
