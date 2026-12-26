@@ -1,13 +1,25 @@
 # Build go
-FROM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS builder
+FROM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS builder
 WORKDIR /app
 COPY . .
 ENV CGO_ENABLED=0
 RUN go mod download
-RUN go build -v -o XrayR -tags with_quic -trimpath -ldflags "-s -w -buildid="
+# Release identity is injected so the image binary reports the published
+# version instead of falling back to the Go VCS revision. The development
+# defaults keep a plain `docker build .` working; release builds pass all four
+# arguments.
+ARG BUILD_TAG="unknown"
+ARG BUILD_COMMIT="unknown"
+ARG BUILD_TIME="unknown"
+ARG BUILD_DIRTY="unknown"
+RUN go build -v -o XrayR -tags with_quic -trimpath -ldflags "-s -w -buildid= \
+    -X github.com/Mtoly/XrayRP/internal/buildinfo.BuildTag=${BUILD_TAG} \
+    -X github.com/Mtoly/XrayRP/internal/buildinfo.BuildCommit=${BUILD_COMMIT} \
+    -X github.com/Mtoly/XrayRP/internal/buildinfo.BuildTime=${BUILD_TIME} \
+    -X github.com/Mtoly/XrayRP/internal/buildinfo.BuildDirty=${BUILD_DIRTY}"
 
 # Release
-FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+FROM alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 # 安装必要的工具包
 RUN apk --update --no-cache add tzdata ca-certificates \
     && cp /usr/share/zoneinfo/Asia/Shanghai /etc/localtime

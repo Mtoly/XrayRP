@@ -2,8 +2,10 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
+	xraycommon "github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/protocol"
 
 	"github.com/Mtoly/XrayRP/api"
@@ -86,12 +88,20 @@ func (c *Controller) addInboundForSSPluginContext(ctx context.Context, node node
 }
 
 func (c *Controller) rebuildInboundWithUsersWithSnapshotConfigContext(ctx context.Context, userInfo *[]api.UserInfo, snapshot *api.NodeSnapshot, tag string, config *Config) error {
-	// Remove existing inbound if present (ignore errors for first-time setup).
-	_ = c.removeInboundContext(ctx, tag)
+	// Remove the existing inbound first; an absent handler is expected on the
+	// first build and while an HTTP or Socks inbound is suspended.
+	if err := c.removeInboundContext(ctx, tag); err != nil && !errors.Is(err, xraycommon.ErrNoClue) {
+		return err
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	inboundConfig, err := buildInboundWithUsers(config, inboundViewFromSnapshot(snapshot).listener, tag, userInfo)
+	listener := inboundViewFromSnapshot(snapshot).listener
+	if (listener.nodeType == "HTTP" || listener.nodeType == "Socks") && userInfo != nil && len(*userInfo) == 0 {
+		c.logger.Printf("Suspended %s inbound %s: empty user list", listener.nodeType, tag)
+		return nil
+	}
+	inboundConfig, err := buildInboundWithUsers(config, listener, tag, userInfo)
 	if err != nil {
 		return err
 	}
@@ -103,15 +113,18 @@ func (c *Controller) rebuildInboundWithUsersWithSnapshotConfigContext(ctx contex
 	return nil
 }
 
-func (c *Controller) addNewUserWithSnapshotConfigContext(ctx context.Context, userInfo *[]api.UserInfo, snapshot *api.NodeSnapshot, tag string, config *Config) error {
+func (c *Controller) addNewUserWithSnapshotConfigContext(ctx context.Context, userInfo *[]api.UserInfo, snapshot *api.NodeSnapshot, tag string, config *Config) (int, error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return 0, err
 	}
 	node := userViewFromSnapshot(snapshot)
 
 	// Socks/HTTP don't support proxy.UserManager; rebuild the inbound with users embedded.
 	if node.nodeType == "Socks" || node.nodeType == "HTTP" {
-		return c.rebuildInboundWithUsersWithSnapshotConfigContext(ctx, userInfo, snapshot, tag, config)
+		if err := c.rebuildInboundWithUsersWithSnapshotConfigContext(ctx, userInfo, snapshot, tag, config); err != nil {
+			return 0, err
+		}
+		return len(*userInfo), nil
 	}
 
 	users := make([]*protocol.User, 0)
@@ -129,12 +142,13 @@ func (c *Controller) addNewUserWithSnapshotConfigContext(ctx context.Context, us
 	case "Shadowsocks-Plugin":
 		users = c.buildSSPluginUser(userInfo, tag)
 	default:
-		return fmt.Errorf("unsupported node type: %s", node.nodeType)
+		return 0, fmt.Errorf("unsupported node type: %s", node.nodeType)
 	}
 
-	if err := c.addUsersContext(ctx, users, tag); err != nil {
-		return err
+	added, err := c.addUsersContext(ctx, users, tag)
+	if err != nil {
+		return added, err
 	}
 	c.logger.Printf("Added %d new users", len(*userInfo))
-	return nil
+	return added, nil
 }

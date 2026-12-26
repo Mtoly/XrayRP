@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -177,6 +178,24 @@ func (c *APIClient) GetUserList() (UserList *[]api.UserInfo, err error) {
 }
 
 func (c *APIClient) GetUserListContext(ctx context.Context) (UserList *[]api.UserInfo, err error) {
+	userList, commit, err := c.getUserListContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if commit != nil {
+		commit()
+	}
+	return userList, nil
+}
+
+// GetUserListContextWithCommit returns the fetched list together with a
+// callback that publishes the matching users ETag. The callback is valid for
+// this response only; callers that do not apply the list simply do not call it.
+func (c *APIClient) GetUserListContextWithCommit(ctx context.Context) (*[]api.UserInfo, func(), error) {
+	return c.getUserListContext(ctx)
+}
+
+func (c *APIClient) getUserListContext(ctx context.Context) (*[]api.UserInfo, func(), error) {
 	var users []*user
 	path := c.userPath()
 
@@ -185,7 +204,7 @@ func (c *APIClient) GetUserListContext(ctx context.Context) (UserList *[]api.Use
 	case "v2ray", "vmess", "vless", "trojan", "shadowsocks", "hysteria2", "hysteria", "tuic", "anytls", "socks", "http":
 		break
 	default:
-		return nil, fmt.Errorf("unsupported node type: %s", c.NodeType)
+		return nil, nil, fmt.Errorf("unsupported node type: %s", c.NodeType)
 	}
 
 	res, err := c.client.R().
@@ -194,37 +213,40 @@ func (c *APIClient) GetUserListContext(ctx context.Context) (UserList *[]api.Use
 		ForceContentType("application/json").
 		Get(path)
 	if err := c.httpPolicy.CheckResponse(res, path, err); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	// Etag identifier for a specific version of a resource. StatusCode = 304 means no changed
 	if res.StatusCode() == 304 {
-		return nil, api.ErrUserNotModified
+		return nil, nil, api.ErrUserNotModified
 	}
 	candidateETag := res.Header().Get("Etag")
 
 	usersResp, err := c.parseResponse(res, path, err)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	usersJSON, ok, err := usersResp.field("users")
 	if err != nil {
-		return nil, fmt.Errorf("decode user list failed: %w", err)
+		return nil, nil, fmt.Errorf("decode user list failed: %w", err)
 	}
 	if !ok {
 		usersJSON = json.RawMessage("null")
 	}
 	if err := json.Unmarshal(usersJSON, &users); err != nil {
-		return nil, fmt.Errorf("decode user list failed: %w", err)
+		return nil, nil, fmt.Errorf("decode user list failed: %w", err)
 	}
-	if len(users) == 0 {
-		return nil, fmt.Errorf("users is null")
+	if users == nil {
+		return nil, nil, fmt.Errorf("users is null")
+	}
+	if len(users) == 0 && res.StatusCode() != http.StatusOK {
+		return nil, nil, fmt.Errorf("users is empty for status %d", res.StatusCode())
 	}
 
 	userList := make([]api.UserInfo, len(users))
 	for i := 0; i < len(users); i++ {
 		if users[i] == nil {
-			return nil, fmt.Errorf("decode user list failed: user at index %d is null", i)
+			return nil, nil, fmt.Errorf("decode user list failed: user at index %d is null", i)
 		}
 		u := api.UserInfo{
 			UID:  users[i].Id,
@@ -251,10 +273,15 @@ func (c *APIClient) GetUserListContext(ctx context.Context) (UserList *[]api.Use
 	}
 
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	c.eTags.Publish("users", candidateETag)
-	return &userList, nil
+	return &userList, func() {
+		if candidateETag == "" {
+			c.eTags.Remove("users")
+			return
+		}
+		c.eTags.Publish("users", candidateETag)
+	}, nil
 }
 
 func (c *APIClient) aliveListPath() string {

@@ -11,7 +11,7 @@ import (
 
 func TestTrafficAccountingSaturatesAtMaxInt64(t *testing.T) {
 	service := limiterTestService()
-	service.traffic["user"] = &userTraffic{
+	service.traffic[17] = &userTraffic{
 		Upload:   math.MaxInt64 - 1,
 		Download: math.MaxInt64 - 1,
 	}
@@ -21,9 +21,9 @@ func TestTrafficAccountingSaturatesAtMaxInt64(t *testing.T) {
 			readData:   []byte{1, 2},
 			remoteAddr: limiterTestAddr("192.0.2.1:1234"),
 		},
-		svc:  service,
-		user: "user",
-		ctx:  context.Background(),
+		svc: service,
+		uid: 17,
+		ctx: context.Background(),
 	}
 	if _, err := readCounter.Read(make([]byte, 2)); err != nil {
 		t.Fatalf("Read() error = %v", err)
@@ -33,16 +33,16 @@ func TestTrafficAccountingSaturatesAtMaxInt64(t *testing.T) {
 		Conn: &limiterTestConn{
 			remoteAddr: limiterTestAddr("192.0.2.1:1234"),
 		},
-		svc:  service,
-		user: "user",
-		ctx:  context.Background(),
+		svc: service,
+		uid: 17,
+		ctx: context.Background(),
 	}
 	if _, err := writeCounter.Write([]byte{1, 2}); err != nil {
 		t.Fatalf("Write() error = %v", err)
 	}
 
 	service.mu.RLock()
-	traffic := *service.traffic["user"]
+	traffic := *service.traffic[17]
 	service.mu.RUnlock()
 	if traffic.Upload != math.MaxInt64 || traffic.Download != math.MaxInt64 {
 		t.Fatalf("traffic = %#v, want saturated counters", traffic)
@@ -51,16 +51,16 @@ func TestTrafficAccountingSaturatesAtMaxInt64(t *testing.T) {
 
 func TestCollectAndRestorePreserveNewTraffic(t *testing.T) {
 	service := limiterTestService()
-	service.traffic["user"] = &userTraffic{Upload: 10, Download: 20}
+	service.traffic[17] = &userTraffic{Upload: 10, Download: 20}
 
 	_, _, snapshot := service.collectUsage()
 	counter := &connCounter{
 		Conn: &limiterTestConn{
 			remoteAddr: limiterTestAddr("192.0.2.1:1234"),
 		},
-		svc:  service,
-		user: "user",
-		ctx:  context.Background(),
+		svc: service,
+		uid: 17,
+		ctx: context.Background(),
 	}
 	if _, err := counter.Write([]byte{1}); err != nil {
 		t.Fatalf("Write() error = %v", err)
@@ -68,7 +68,7 @@ func TestCollectAndRestorePreserveNewTraffic(t *testing.T) {
 	service.restoreTraffic(snapshot)
 
 	service.mu.RLock()
-	traffic := *service.traffic["user"]
+	traffic := *service.traffic[17]
 	service.mu.RUnlock()
 	if traffic.Upload != 10 || traffic.Download != 21 {
 		t.Fatalf("traffic after restore = %#v, want upload=10 download=21", traffic)
@@ -77,17 +77,17 @@ func TestCollectAndRestorePreserveNewTraffic(t *testing.T) {
 
 func TestRestoreTrafficSaturatesAtMaxInt64(t *testing.T) {
 	service := limiterTestService()
-	service.traffic["user"] = &userTraffic{
+	service.traffic[17] = &userTraffic{
 		Upload:   math.MaxInt64 - 1,
 		Download: math.MaxInt64 - 1,
 	}
 
 	_, _, snapshot := service.collectUsage()
-	service.traffic["user"] = &userTraffic{Upload: 2, Download: 2}
+	service.traffic[17] = &userTraffic{Upload: 2, Download: 2}
 	service.restoreTraffic(snapshot)
 
 	service.mu.RLock()
-	traffic := *service.traffic["user"]
+	traffic := *service.traffic[17]
 	service.mu.RUnlock()
 	if traffic.Upload != math.MaxInt64 || traffic.Download != math.MaxInt64 {
 		t.Fatalf("restored traffic = %#v, want saturated counters", traffic)
@@ -97,7 +97,7 @@ func TestRestoreTrafficSaturatesAtMaxInt64(t *testing.T) {
 func TestPacketConnCounterAccountsTrafficAndOnlineIP(t *testing.T) {
 	const host = "192.0.2.1"
 	service := limiterTestService()
-	service.traffic["user"] = &userTraffic{}
+	service.traffic[17] = &userTraffic{}
 	device, lease, admitted := service.allowConnection(context.Background(), "user", host)
 	if !admitted {
 		t.Fatal("initial device rejected")
@@ -106,7 +106,7 @@ func TestPacketConnCounterAccountsTrafficAndOnlineIP(t *testing.T) {
 	counter := &packetConnCounter{
 		PacketConn: connection,
 		svc:        service,
-		user:       "user",
+		uid:        17,
 		host:       host,
 		device:     device,
 		lease:      lease,
@@ -125,8 +125,8 @@ func TestPacketConnCounterAccountsTrafficAndOnlineIP(t *testing.T) {
 	}
 
 	service.mu.RLock()
-	traffic := *service.traffic["user"]
-	_, online := service.onlineIPs["user"][host]
+	traffic := *service.traffic[17]
+	_, online := service.onlineIPs[17][host]
 	service.mu.RUnlock()
 	if traffic.Upload != 2 || traffic.Download != 4 || !online {
 		t.Fatalf("packet traffic = %#v online=%v, want upload=2 download=4 online=true", traffic, online)

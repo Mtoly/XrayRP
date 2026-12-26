@@ -62,7 +62,7 @@ func New(apiClient PanelClient, cfg *controller.Config) *Hysteria2Service {
 		logger:               logger,
 		rules:                rule.New(),
 		users:                make(map[string]userRecord),
-		traffic:              make(map[string]*userTraffic),
+		traffic:              make(map[int]*userTraffic),
 		overLimit:            make(map[string]bool),
 		onlineIPs:            make(map[string]map[string]struct{}),
 		ipLastActive:         make(map[string]map[string]time.Time),
@@ -224,8 +224,11 @@ func (h *Hysteria2Service) StartContext(parent context.Context) (err error) {
 	tag := fmt.Sprintf("%s_%s_%d_%d", nodeInfo.NodeType, h.config.ListenIP, nodeInfo.Port, nodeInfo.NodeID)
 	startAt := time.Now()
 
-	userInfo, err := api.GetUserListContext(ctx, h.apiClient)
+	userInfo, userCommit, err := api.GetUserListContextWithCommit(ctx, h.apiClient)
 	if err != nil {
+		return fail(err)
+	}
+	if err := service.ValidateUniqueUserUIDs(userInfo); err != nil {
 		return fail(err)
 	}
 
@@ -359,6 +362,12 @@ func (h *Hysteria2Service) StartContext(parent context.Context) (err error) {
 	h.ipLastActive = startupUsers.ipLastActive
 	h.rateLimiters = startupUsers.rateLimiters
 	h.sessions = make(map[string]*hySession)
+	h.committedUIDs = make(map[int]struct{}, len(startupUsers.users))
+	for _, user := range startupUsers.users {
+		h.committedUIDs[user.UID] = struct{}{}
+	}
+	h.uidCredentials = buildUIDCredentials(startupUsers.users)
+	h.tracedStreams = make(map[server.HyStream]string)
 	h.globalAdmission = admission
 	h.userGeneration++
 	admissionCommitted = true
@@ -369,6 +378,9 @@ func (h *Hysteria2Service) StartContext(parent context.Context) (err error) {
 	h.watcherDone = watcherDone
 	h.trafficCancel = candidate.cancel
 	h.lifecycleMu.Unlock()
+	if userCommit != nil {
+		userCommit()
+	}
 	if admission != nil {
 		admission.SetUsers(admissionLimits)
 	}
@@ -537,7 +549,7 @@ func (h *Hysteria2Service) CloseContext(parent context.Context) error {
 	leases, admission := h.takeSessions()
 	h.mu.Lock()
 	h.users = make(map[string]userRecord)
-	h.traffic = make(map[string]*userTraffic)
+	h.traffic = make(map[int]*userTraffic)
 	h.overLimit = make(map[string]bool)
 	h.onlineIPs = make(map[string]map[string]struct{})
 	h.ipLastActive = make(map[string]map[string]time.Time)

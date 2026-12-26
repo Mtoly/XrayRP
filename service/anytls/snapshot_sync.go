@@ -45,7 +45,7 @@ func (s *AnyTLSService) syncSnapshotsContext(ctx context.Context, scope service.
 }
 
 func (s *AnyTLSService) syncUserSnapshotContext(ctx context.Context) error {
-	users, err := api.GetUserListContext(ctx, s.apiClient)
+	users, commit, err := api.GetUserListContextWithCommit(ctx, s.apiClient)
 	if errors.Is(err, api.ErrUserNotModified) {
 		return nil
 	}
@@ -59,10 +59,20 @@ func (s *AnyTLSService) syncUserSnapshotContext(ctx context.Context) error {
 		return err
 	}
 	defer s.reloadMu.Unlock()
+	if err := service.ValidateUniqueUserUIDs(users); err != nil {
+		if s.logger != nil {
+			s.logger.Warn(fmt.Sprintf("AnyTLS user list rejected: %v", err))
+		}
+		return err
+	}
 	if err := s.syncUsers(users); err != nil {
 		return fmt.Errorf("apply AnyTLS users: %w", err)
 	}
 	service.RecordSnapshotSyncApplied(s.apiClient, service.SnapshotSyncUsers)
+	if commit != nil {
+		commit()
+	}
+	s.applyCommittedUserRevocation(users)
 	return nil
 }
 
@@ -122,6 +132,10 @@ func (s *AnyTLSService) recordSnapshotSyncResult(result specialruntime.SnapshotS
 		return
 	}
 	s.health.RecordFailure(service.FailureStageSync, result.FinishedAt)
+	if service.IsOnlyDuplicateUserUID(result.Err) {
+		// syncUserSnapshotContext already logged the specific rejection reason.
+		return
+	}
 	if s.logger != nil {
 		s.logger.Warn("AnyTLS snapshot sync failed; polling will retry")
 	}

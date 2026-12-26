@@ -934,7 +934,7 @@ func TestSuccessfulReloadPublishesNodeRateLimitWithRuntime(t *testing.T) {
 	service.nodeInfo.SpeedLimit = 10
 	service.users["user"] = userRecord{UID: 1}
 	oldLimiter := rate.NewLimiter(10, 10)
-	service.rateLimiters = map[string]*rate.Limiter{"user": oldLimiter}
+	service.rateSlots = map[int]*userRate{1: userRateTestSlot(oldLimiter)}
 	candidate := &reloadRuntime{name: "candidate"}
 	service.reloadRuntimeFactory = func(_ *AnyTLSService, spec runtimeBuildSpec) (runtimeInstance, string, error) {
 		return candidate, spec.inboundTag, nil
@@ -947,7 +947,7 @@ func TestSuccessfulReloadPublishesNodeRateLimitWithRuntime(t *testing.T) {
 	if err := service.reloadNode(candidateNode); err != nil {
 		t.Fatalf("reloadNode() error = %v", err)
 	}
-	if limiter := service.rateLimiters["user"]; limiter != oldLimiter || limiter.Limit() != 20 {
+	if limiter := service.rateSlots[1].load(); limiter != oldLimiter || limiter.Limit() != 20 {
 		t.Fatalf("published limiter = %v/%v, want reused limiter with limit 20", limiter, limiter.Limit())
 	}
 }
@@ -969,10 +969,9 @@ func TestSuccessfulReloadSharesNewNodeLimiterAcrossUserAliases(t *testing.T) {
 	if err := service.reloadNode(candidateNode); err != nil {
 		t.Fatalf("reloadNode() error = %v", err)
 	}
-	uuidLimiter := service.rateLimiters["user-uuid"]
-	passwordLimiter := service.rateLimiters["user-password"]
-	if uuidLimiter == nil || uuidLimiter != passwordLimiter {
-		t.Fatalf("alias limiters = %v/%v, want one shared limiter", uuidLimiter, passwordLimiter)
+	slot := service.rateSlots[0]
+	if slot == nil || slot.load() == nil || slot.load().Limit() != 20 {
+		t.Fatalf("alias limiter slot = %v, want one shared limiter with limit 20", slot)
 	}
 }
 

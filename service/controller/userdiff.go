@@ -1,6 +1,11 @@
 package controller
 
-import "github.com/Mtoly/XrayRP/api"
+import (
+	"fmt"
+
+	"github.com/Mtoly/XrayRP/api"
+	"github.com/Mtoly/XrayRP/service"
+)
 
 type userListDiff struct {
 	Deleted        []api.UserInfo
@@ -12,6 +17,15 @@ type userListDiff struct {
 type userIdentityKey struct {
 	UID   int
 	Email string
+}
+
+// validateUniqueUserUIDs keeps the controller's historical error prefix while
+// sharing the duplicate-UID rule with the specialized runtimes.
+func validateUniqueUserUIDs(users *[]api.UserInfo) error {
+	if err := service.ValidateUniqueUserUIDs(users); err != nil {
+		return fmt.Errorf("controller: %w", err)
+	}
+	return nil
 }
 
 func diffUserList(oldUsers, newUsers *[]api.UserInfo) userListDiff {

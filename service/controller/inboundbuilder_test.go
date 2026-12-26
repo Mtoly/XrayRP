@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/xtls/xray-core/app/proxyman"
+	xraysocks "github.com/xtls/xray-core/proxy/socks"
 	xrayvless "github.com/xtls/xray-core/proxy/vless/inbound"
 	xrayreality "github.com/xtls/xray-core/transport/internet/reality"
 
@@ -13,6 +14,43 @@ import (
 	"github.com/Mtoly/XrayRP/common/mylego"
 	. "github.com/Mtoly/XrayRP/service/controller"
 )
+
+func TestInboundBuilderEmptySocksRetainsPasswordMode(t *testing.T) {
+	users := []api.UserInfo{}
+	node := &api.NodeInfo{NodeType: "Socks", Port: 1080}
+	built, err := InboundBuilderWithUsers(&Config{}, node, "test", &users)
+	if err != nil {
+		t.Fatalf("InboundBuilderWithUsers(Socks, empty) error = %v", err)
+	}
+	settings, err := built.ProxySettings.GetInstance()
+	if err != nil {
+		t.Fatal(err)
+	}
+	socks, ok := settings.(*xraysocks.ServerConfig)
+	if !ok || socks.AuthType != xraysocks.AuthType_PASSWORD || len(socks.Accounts) != 0 {
+		t.Fatalf("socks settings = %#v, want password mode with zero accounts", settings)
+	}
+}
+
+func TestInboundBuilderRejectsMalformedSocksAndHTTPAccounts(t *testing.T) {
+	for _, nodeType := range []string{"Socks", "HTTP"} {
+		t.Run(nodeType, func(t *testing.T) {
+			users := []api.UserInfo{{UID: 1, Email: "bad@example.test"}}
+			node := &api.NodeInfo{NodeType: nodeType, Port: 1080}
+			if _, err := InboundBuilderWithUsers(&Config{}, node, "test", &users); err == nil {
+				t.Fatalf("InboundBuilderWithUsers(%s, malformed) error = nil, want refusal", nodeType)
+			}
+		})
+	}
+}
+
+func TestInboundBuilderRejectsEmptyHTTPAccounts(t *testing.T) {
+	users := []api.UserInfo{}
+	node := &api.NodeInfo{NodeType: "HTTP", Port: 1080}
+	if _, err := InboundBuilderWithUsers(&Config{}, node, "test", &users); err == nil {
+		t.Fatal("InboundBuilderWithUsers(HTTP, empty) error = nil, want refusal")
+	}
+}
 
 func TestInboundBuilderVlessDecryption(t *testing.T) {
 	syntheticKey := base64.RawURLEncoding.EncodeToString(make([]byte, 32))

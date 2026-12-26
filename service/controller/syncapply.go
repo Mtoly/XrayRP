@@ -21,6 +21,7 @@ type syncApplySnapshot struct {
 	// observers. Runtime preparation uses NodeSnapshot directly.
 	NodeInfo          *api.NodeInfo
 	UserList          *[]api.UserInfo
+	userCommit        func()
 	RuleList          *[]api.DetectRule
 	CertConfig        *api.XrayRCertConfig
 	BaseConfig        *api.BaseConfig
@@ -100,10 +101,10 @@ type globalDeviceApply struct {
 type syncApplyRuntimeHooks struct {
 	cleanupTag         func(*api.NodeInfo, string) error
 	addTag             func(*api.NodeInfo, string, *Config) error
-	addUsers           func(*[]api.UserInfo, *api.NodeInfo, string, *Config) error
+	addUsers           func(*[]api.UserInfo, *api.NodeInfo, string, *Config) (int, error)
 	cleanupTagSnapshot func(*api.NodeSnapshot, string) error
 	addTagSnapshot     func(*api.NodeSnapshot, string, *Config) error
-	addUsersSnapshot   func(*[]api.UserInfo, *api.NodeSnapshot, string, *Config) error
+	addUsersSnapshot   func(*[]api.UserInfo, *api.NodeSnapshot, string, *Config) (int, error)
 	removeUsers        func([]string, string) error
 }
 
@@ -127,14 +128,16 @@ func (hooks syncApplyRuntimeHooks) addTagForSnapshot(snapshot *api.NodeSnapshot,
 	return nil
 }
 
-func (hooks syncApplyRuntimeHooks) addUsersForSnapshot(users *[]api.UserInfo, snapshot *api.NodeSnapshot, tag string, config *Config) error {
+// addUsersForSnapshot returns the number of users added before the error, so
+// callers can roll back only the entries this attempt actually applied.
+func (hooks syncApplyRuntimeHooks) addUsersForSnapshot(users *[]api.UserInfo, snapshot *api.NodeSnapshot, tag string, config *Config) (int, error) {
 	if hooks.addUsersSnapshot != nil {
 		return hooks.addUsersSnapshot(cloneUserList(users), snapshot.Clone(), tag, cloneControllerConfig(config))
 	}
 	if hooks.addUsers != nil {
 		return hooks.addUsers(cloneUserList(users), snapshot.Clone().ToNodeInfo(), tag, cloneControllerConfig(config))
 	}
-	return nil
+	return len(*users), nil
 }
 
 func (hooks syncApplyHooks) updateRuleForApply(tag string, rules []api.DetectRule) error {
@@ -273,7 +276,7 @@ func (a nodeRuntimeStateApplyModule) fetchSyncApplySnapshotContext(ctx context.C
 	}
 
 	if fetchUsers {
-		userList, err := api.GetUserListContext(ctx, c.apiClient)
+		userList, commit, err := api.GetUserListContextWithCommit(ctx, c.apiClient)
 		if err != nil {
 			if errors.Is(err, api.ErrUserNotModified) {
 				snapshot.UserList = cloneUserList(currentUserList)
@@ -281,7 +284,11 @@ func (a nodeRuntimeStateApplyModule) fetchSyncApplySnapshotContext(ctx context.C
 				return snapshot, err
 			}
 		} else {
+			if err := validateUniqueUserUIDs(userList); err != nil {
+				return snapshot, err
+			}
 			snapshot.UserList = cloneUserList(userList)
+			snapshot.userCommit = commit
 		}
 	}
 
@@ -323,6 +330,8 @@ func (a nodeRuntimeStateApplyModule) applySyncSnapshot(snapshot syncApplySnapsho
 }
 
 func (a nodeRuntimeStateApplyModule) applySyncSnapshotContext(ctx context.Context, snapshot syncApplySnapshot) error {
+	userCommit := snapshot.userCommit
+	snapshot.userCommit = nil
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -479,12 +488,15 @@ func (a nodeRuntimeStateApplyModule) applySyncSnapshotContext(ctx context.Contex
 		effectiveUsers = currentUserList
 	}
 	var userOverlay limiterUserOverlayCandidate
+	var appliedUserKeys userApplyResult
 	publishUserState := false
 	if currentNodeSnapshot != nil && effectiveUsers != nil {
 		userOverlay = c.buildLimiterUserOverlayCandidate(effectiveUsers)
-		if err := a.applyUserSnapshot(nodeChanged, currentNodeSnapshot, currentTag, currentUserList, effectiveUsers, userOverlay.limiterUsers, candidateConfig); err != nil {
+		userApply, err := a.applyUserSnapshot(nodeChanged, currentNodeSnapshot, currentTag, currentUserList, effectiveUsers, userOverlay.limiterUsers, candidateConfig)
+		if err != nil {
 			return rollbackPendingNode(err)
 		}
+		appliedUserKeys = userApply
 		publishUserState = nodeChanged || snapshot.UserList != nil
 	}
 
@@ -519,6 +531,12 @@ func (a nodeRuntimeStateApplyModule) applySyncSnapshotContext(ctx context.Contex
 		}
 	} else if publishUserState {
 		c.commitUserListWithOverlay(effectiveUsers, userOverlay)
+	}
+	if publishUserState && userCommit != nil {
+		userCommit()
+	}
+	if publishUserState {
+		c.activeLinks.apply(currentTag, appliedUserKeys.allowed, appliedUserKeys.removed)
 	}
 	if candidateRuleStateChanged &&
 		appliedRuleTag != "" &&
@@ -566,7 +584,7 @@ func (a nodeRuntimeStateApplyModule) replaceRuntimeConfigSnapshot(
 		return fail(err)
 	}
 	if users != nil {
-		if err := a.hooks.runtime.addUsersForSnapshot(users, snapshot, tag, candidateConfig); err != nil {
+		if _, err := a.hooks.runtime.addUsersForSnapshot(users, snapshot, tag, candidateConfig); err != nil {
 			return fail(err)
 		}
 	}
@@ -693,6 +711,24 @@ func (a nodeRuntimeStateApplyModule) applyRuleSnapshot(tag string, rules []api.D
 	return true, nil
 }
 
+// userApplyResult carries the user set and the keys removed from a node. The
+// caller publishes it only after the runtime state is committed.
+type userApplyResult struct {
+	allowed []string
+	removed []string
+}
+
+func runtimeUserKeys(tag string, users []api.UserInfo) []string {
+	if len(users) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(users))
+	for _, user := range users {
+		keys = append(keys, buildRuntimeUserTag(user, tag))
+	}
+	return keys
+}
+
 func (a nodeRuntimeStateApplyModule) applyUserSnapshot(
 	nodeChanged bool,
 	snapshot *api.NodeSnapshot,
@@ -700,79 +736,84 @@ func (a nodeRuntimeStateApplyModule) applyUserSnapshot(
 	currentUserList, nextUserList *[]api.UserInfo,
 	limiterUsers *[]api.UserInfo,
 	config *Config,
-) error {
+) (userApplyResult, error) {
 	c := a.controller
 	hooks := a.hooks
 	if snapshot == nil || nextUserList == nil {
-		return nil
+		return userApplyResult{}, nil
 	}
+	allowed := userApplyResult{allowed: runtimeUserKeys(tag, *nextUserList)}
 	if nodeChanged {
-		if err := hooks.runtime.addUsersForSnapshot(nextUserList, snapshot, tag, config); err != nil {
-			return err
+		if _, err := hooks.runtime.addUsersForSnapshot(nextUserList, snapshot, tag, config); err != nil {
+			return userApplyResult{}, err
 		}
-		return hooks.limiter.addInbound(tag, snapshot.SpeedLimit, cloneUserList(limiterUsers), cloneGlobalDeviceLimitConfig(c.config.GlobalDeviceLimitConfig))
+		if err := hooks.limiter.addInbound(tag, snapshot.SpeedLimit, cloneUserList(limiterUsers), cloneGlobalDeviceLimitConfig(c.config.GlobalDeviceLimitConfig)); err != nil {
+			return userApplyResult{}, err
+		}
+		return allowed, nil
 	}
 	if currentUserList == nil {
-		rollbackRuntime := func(applyErr error) error {
+		rollbackRuntime := func(added int, applyErr error) error {
 			var rollbackErr error
 			if snapshot.NodeType == "Socks" || snapshot.NodeType == "HTTP" {
 				emptyUsers := []api.UserInfo{}
-				rollbackErr = hooks.runtime.addUsersForSnapshot(&emptyUsers, snapshot, tag, config)
+				_, rollbackErr = hooks.runtime.addUsersForSnapshot(&emptyUsers, snapshot, tag, config)
 			} else {
-				rollbackErr = a.removeRuntimeUsersBestEffort(tag, *nextUserList)
+				rollbackErr = a.removeRuntimeUsersBestEffort(tag, (*nextUserList)[:added])
 			}
 			if rollbackErr != nil {
 				return errors.Join(applyErr, fmt.Errorf("remove initial candidate runtime users: %w", rollbackErr))
 			}
 			return applyErr
 		}
-		if err := hooks.runtime.addUsersForSnapshot(nextUserList, snapshot, tag, config); err != nil {
-			return rollbackRuntime(err)
+		added, err := hooks.runtime.addUsersForSnapshot(nextUserList, snapshot, tag, config)
+		if err != nil {
+			return userApplyResult{}, rollbackRuntime(added, err)
 		}
 		if err := hooks.limiter.addInbound(tag, snapshot.SpeedLimit, cloneUserList(limiterUsers), cloneGlobalDeviceLimitConfig(c.config.GlobalDeviceLimitConfig)); err != nil {
 			if cleanupErr := hooks.limiter.deleteInbound(tag); cleanupErr != nil {
 				err = errors.Join(err, fmt.Errorf("delete failed initial limiter: %w", cleanupErr))
 			}
-			return rollbackRuntime(err)
+			return userApplyResult{}, rollbackRuntime(len(*nextUserList), err)
 		}
-		return nil
+		return allowed, nil
 	}
 	if reflect.DeepEqual(currentUserList, nextUserList) {
-		return nil
+		return allowed, nil
 	}
 
 	if snapshot.NodeType == "Socks" || snapshot.NodeType == "HTTP" {
 		limiterSnapshot, err := hooks.limiter.snapshotInbound(tag)
 		if err != nil {
-			return err
+			return userApplyResult{}, err
 		}
 		restoreRuntime := func(applyErr error) error {
-			if restoreErr := hooks.runtime.addUsersForSnapshot(currentUserList, snapshot, tag, config); restoreErr != nil {
+			if _, restoreErr := hooks.runtime.addUsersForSnapshot(currentUserList, snapshot, tag, config); restoreErr != nil {
 				return errors.Join(applyErr, fmt.Errorf("restore embedded runtime users: %w", restoreErr))
 			}
 			return applyErr
 		}
-		if err := hooks.runtime.addUsersForSnapshot(nextUserList, snapshot, tag, config); err != nil {
-			return restoreRuntime(err)
+		if _, err := hooks.runtime.addUsersForSnapshot(nextUserList, snapshot, tag, config); err != nil {
+			return userApplyResult{}, restoreRuntime(err)
 		}
 		if err := hooks.limiter.replaceInbound(tag, cloneUserList(limiterUsers)); err != nil {
 			err = restoreRuntime(err)
 			if restoreErr := hooks.limiter.restoreInbound(tag, limiterSnapshot); restoreErr != nil {
 				err = errors.Join(err, fmt.Errorf("restore inbound limiter: %w", restoreErr))
 			}
-			return err
+			return userApplyResult{}, err
 		}
-		return nil
+		return allowed, nil
 	}
 
 	diff := diffUserList(currentUserList, nextUserList)
 	if len(diff.Deleted) == 0 && len(diff.Added) == 0 && len(diff.LimitOnly) == 0 && len(diff.RuntimeUpdated) == 0 {
-		return nil
+		return allowed, nil
 	}
 
 	limiterSnapshot, err := hooks.limiter.snapshotInbound(tag)
 	if err != nil {
-		return err
+		return userApplyResult{}, err
 	}
 	restoreLimiter := func(applyErr error) error {
 		if restoreErr := hooks.limiter.restoreInbound(tag, limiterSnapshot); restoreErr != nil {
@@ -792,7 +833,7 @@ func (a nodeRuntimeStateApplyModule) applyUserSnapshot(
 				if rollbackErr := a.restoreRuntimeUsersBestEffortSnapshot(snapshot, tag, usersToRestore, config); rollbackErr != nil {
 					err = errors.Join(err, fmt.Errorf("restore runtime users after remove failure: %w", rollbackErr))
 				}
-				return restoreLimiter(err)
+				return userApplyResult{}, restoreLimiter(err)
 			}
 		}
 	}
@@ -801,11 +842,12 @@ func (a nodeRuntimeStateApplyModule) applyUserSnapshot(
 	usersToAdd = append(usersToAdd, diff.Added...)
 	usersToAdd = append(usersToAdd, diff.RuntimeUpdated...)
 	if len(usersToAdd) > 0 {
-		if err := hooks.runtime.addUsersForSnapshot(&usersToAdd, snapshot, tag, config); err != nil {
-			if rollbackErr := a.rollbackRuntimeUsersAfterAddFailureSnapshot(snapshot, tag, usersToRestore, usersToAdd, config); rollbackErr != nil {
+		added, err := hooks.runtime.addUsersForSnapshot(&usersToAdd, snapshot, tag, config)
+		if err != nil {
+			if rollbackErr := a.rollbackRuntimeUsersAfterAddFailureSnapshot(snapshot, tag, usersToRestore, usersToAdd[:added], config); rollbackErr != nil {
 				err = errors.Join(err, rollbackErr)
 			}
-			return restoreLimiter(err)
+			return userApplyResult{}, restoreLimiter(err)
 		}
 	}
 	updated := make([]api.UserInfo, 0, len(diff.LimitOnly)+len(diff.RuntimeUpdated))
@@ -830,9 +872,9 @@ func (a nodeRuntimeStateApplyModule) applyUserSnapshot(
 		if rollbackErr := a.rollbackRuntimeUsersAfterAddFailureSnapshot(snapshot, tag, usersToRestore, usersToAdd, config); rollbackErr != nil {
 			err = errors.Join(err, rollbackErr)
 		}
-		return restoreLimiter(err)
+		return userApplyResult{}, restoreLimiter(err)
 	}
-	return nil
+	return userApplyResult{allowed: runtimeUserKeys(tag, *nextUserList), removed: runtimeUserKeys(tag, diff.Deleted)}, nil
 }
 
 func currentRuntimeUsersForTargets(currentUserList *[]api.UserInfo, targets []api.UserInfo) []api.UserInfo {
@@ -885,7 +927,7 @@ func (a nodeRuntimeStateApplyModule) restoreRuntimeUsersBestEffortSnapshot(snaps
 	var rollbackErrs []error
 	for _, user := range users {
 		restoreUsers := []api.UserInfo{user}
-		if err := a.hooks.runtime.addUsersForSnapshot(&restoreUsers, snapshot, tag, config); err != nil {
+		if _, err := a.hooks.runtime.addUsersForSnapshot(&restoreUsers, snapshot, tag, config); err != nil {
 			rollbackErrs = append(rollbackErrs, err)
 		}
 	}
@@ -1050,7 +1092,7 @@ func (a nodeRuntimeStateApplyModule) restoreRuntimeAfterFailedApplySnapshot(snap
 	if users == nil {
 		return nil
 	}
-	if err := a.hooks.runtime.addUsersForSnapshot(users, snapshot, tag, config); err != nil {
+	if _, err := a.hooks.runtime.addUsersForSnapshot(users, snapshot, tag, config); err != nil {
 		if cleanupErr := a.cleanupRuntimeTagSnapshot(snapshot, tag); cleanupErr != nil {
 			return errors.Join(err, fmt.Errorf("cleanup restored runtime after user restore failure: %w", cleanupErr))
 		}
@@ -1145,7 +1187,7 @@ func (a nodeRuntimeStateApplyModule) replaceCertificateRuntime(
 		return fail(err)
 	}
 	if users != nil {
-		if err := a.hooks.runtime.addUsersForSnapshot(users, snapshot, tag, candidateConfig); err != nil {
+		if _, err := a.hooks.runtime.addUsersForSnapshot(users, snapshot, tag, candidateConfig); err != nil {
 			return fail(err)
 		}
 	}
@@ -1221,7 +1263,7 @@ func (c *Controller) resolveSyncApplyHooks(contexts ...context.Context) syncAppl
 		}
 	}
 	if hooks.runtime.addUsers == nil && hooks.runtime.addUsersSnapshot == nil {
-		hooks.runtime.addUsersSnapshot = func(users *[]api.UserInfo, snapshot *api.NodeSnapshot, tag string, config *Config) error {
+		hooks.runtime.addUsersSnapshot = func(users *[]api.UserInfo, snapshot *api.NodeSnapshot, tag string, config *Config) (int, error) {
 			return c.addNewUserWithSnapshotConfigContext(ctx, users, snapshot, tag, config)
 		}
 	}

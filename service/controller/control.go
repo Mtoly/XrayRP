@@ -41,6 +41,8 @@ type dataPathWrapper struct {
 	}
 	// tag identifies this node/inbound tag for limiter and rules
 	tag string
+	// activeLinks closes the forwarding links of users removed by a committed sync
+	activeLinks *activeLinks
 	// obm allows us to look up the correct outbound handler by tag, so we can
 	// enforce "same node in, same node out" routing without touching xray-core
 	// dispatcher internals.
@@ -107,6 +109,16 @@ func (w *dataPathWrapper) Dispatch(ctx context.Context, link *transport.Link) {
 				common.Interrupt(link.Reader)
 				return
 			}
+			if !w.activeLinks.track(w.tag, email, link, sess.Conn) {
+				if w.logger != nil {
+					w.logger.WithField("user_tag", email).Info("Rejected forwarding for a user removed by the applied list")
+				}
+				common.Close(link.Writer)
+				common.Interrupt(link.Reader)
+				return
+			}
+			defer w.activeLinks.untrack(w.tag, email, link)
+
 			srcIP := sess.Source.Address.IP().String()
 			nodeTag := w.tag
 
@@ -150,6 +162,7 @@ func (w *dataPathWrapper) Dispatch(ctx context.Context, link *transport.Link) {
 
 func (c *Controller) removeOutboundContext(ctx context.Context, tag string) error {
 	err := c.obm.RemoveHandler(ctx, tag)
+	c.activeLinks.clear(tag)
 	return err
 }
 
@@ -184,6 +197,7 @@ func (c *Controller) addOutboundContext(ctx context.Context, config *core.Outbou
 		limiter:     c.dispatcher.Limiter,
 		ruleMgr:     c.dispatcher.RuleManager,
 		tag:         tag,
+		activeLinks: c.activeLinks,
 		obm:         c.obm,
 		routePolicy: routePolicy.clone(),
 		logger:      c.logger.WithField("outbound_tag", tag),
@@ -195,28 +209,28 @@ func (c *Controller) addOutboundContext(ctx context.Context, config *core.Outbou
 	return nil
 }
 
-func (c *Controller) addUsersContext(ctx context.Context, users []*protocol.User, tag string) error {
+func (c *Controller) addUsersContext(ctx context.Context, users []*protocol.User, tag string) (int, error) {
 	handler, err := c.ibm.GetHandler(ctx, tag)
 	if err != nil {
-		return fmt.Errorf("no such inbound tag: %s", err)
+		return 0, fmt.Errorf("no such inbound tag: %s", err)
 	}
 	inboundInstance, ok := handler.(proxy.GetInbound)
 	if !ok {
-		return fmt.Errorf("handler %s has not implemented proxy.GetInbound", tag)
+		return 0, fmt.Errorf("handler %s has not implemented proxy.GetInbound", tag)
 	}
 
 	userManager, ok := inboundInstance.GetInbound().(proxy.UserManager)
 	if !ok {
-		return fmt.Errorf("handler %s has not implemented proxy.UserManager", tag)
+		return 0, fmt.Errorf("handler %s has not implemented proxy.UserManager", tag)
 	}
-	for _, item := range users {
+	for index, item := range users {
 		mUser, err := item.ToMemoryUser()
 		if err != nil {
-			return err
+			return index, err
 		}
 		err = userManager.AddUser(ctx, mUser)
 		if err != nil {
-			return err
+			return index, err
 		}
 		// Pre-register per-user traffic counters so core can increment them (downlink/uplink)
 		uName := "user>>>" + mUser.Email + ">>>traffic>>>uplink"
@@ -228,7 +242,7 @@ func (c *Controller) addUsersContext(ctx context.Context, users []*protocol.User
 			// no-op
 		}
 	}
-	return nil
+	return len(users), nil
 }
 
 func (c *Controller) removeUsersContext(ctx context.Context, users []string, tag string) error {

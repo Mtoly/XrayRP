@@ -8,7 +8,7 @@ import (
 
 func TestTrafficAccountingSaturatesAtMaxInt64(t *testing.T) {
 	service := limiterTestService()
-	service.traffic["user"] = &userTraffic{
+	service.traffic[17] = &userTraffic{
 		Upload:   math.MaxInt64 - 1,
 		Download: math.MaxInt64 - 1,
 	}
@@ -17,7 +17,7 @@ func TestTrafficAccountingSaturatesAtMaxInt64(t *testing.T) {
 		t.Fatal("LogTraffic() rejected traffic without a limiter")
 	}
 	service.mu.RLock()
-	traffic := *service.traffic["user"]
+	traffic := *service.traffic[17]
 	service.mu.RUnlock()
 	if traffic.Upload != math.MaxInt64 || traffic.Download != math.MaxInt64 {
 		t.Fatalf("traffic = %#v, want saturated counters", traffic)
@@ -31,7 +31,7 @@ func TestTrafficAccountingSaturatesUint64Delta(t *testing.T) {
 		t.Fatal("LogTraffic() rejected traffic without a limiter")
 	}
 	service.mu.RLock()
-	traffic := *service.traffic["user"]
+	traffic := *service.traffic[17]
 	service.mu.RUnlock()
 	if traffic.Upload != math.MaxInt64 || traffic.Download != math.MaxInt64 {
 		t.Fatalf("traffic = %#v, want saturated counters", traffic)
@@ -40,7 +40,7 @@ func TestTrafficAccountingSaturatesUint64Delta(t *testing.T) {
 
 func TestCollectAndRestorePreserveNewTraffic(t *testing.T) {
 	service := limiterTestService()
-	service.traffic["user"] = &userTraffic{Upload: 10, Download: 20}
+	service.traffic[17] = &userTraffic{Upload: 10, Download: 20}
 
 	_, _, snapshot := service.collectUsage()
 	if !(&hyTrafficLogger{svc: service}).LogTraffic("user", 1, 1) {
@@ -49,7 +49,7 @@ func TestCollectAndRestorePreserveNewTraffic(t *testing.T) {
 	service.restoreTraffic(snapshot)
 
 	service.mu.RLock()
-	traffic := *service.traffic["user"]
+	traffic := *service.traffic[17]
 	service.mu.RUnlock()
 	if traffic.Upload != 11 || traffic.Download != 21 {
 		t.Fatalf("traffic after restore = %#v, want upload=11 download=21", traffic)
@@ -58,17 +58,17 @@ func TestCollectAndRestorePreserveNewTraffic(t *testing.T) {
 
 func TestRestoreTrafficSaturatesAtMaxInt64(t *testing.T) {
 	service := limiterTestService()
-	service.traffic["user"] = &userTraffic{
+	service.traffic[17] = &userTraffic{
 		Upload:   math.MaxInt64 - 1,
 		Download: math.MaxInt64 - 1,
 	}
 
 	_, _, snapshot := service.collectUsage()
-	service.traffic["user"] = &userTraffic{Upload: 2, Download: 2}
+	service.traffic[17] = &userTraffic{Upload: 2, Download: 2}
 	service.restoreTraffic(snapshot)
 
 	service.mu.RLock()
-	traffic := *service.traffic["user"]
+	traffic := *service.traffic[17]
 	service.mu.RUnlock()
 	if traffic.Upload != math.MaxInt64 || traffic.Download != math.MaxInt64 {
 		t.Fatalf("restored traffic = %#v, want saturated counters", traffic)

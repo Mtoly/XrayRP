@@ -648,7 +648,7 @@ func TestStartFailureRestoresUserStateAndCleansPreparedRules(t *testing.T) {
 	service := newStartTestService(events, &fakeRuntimeServer{events: events})
 	service.config.DisableGetRule = false
 	client := service.apiClient.(*configurablePanelClient)
-	client.users = []api.UserInfo{{UUID: "old-user", SpeedLimit: 20}, {UUID: "new-user", SpeedLimit: 10}}
+	client.users = []api.UserInfo{{UID: 1, UUID: "old-user", SpeedLimit: 20}, {UID: 2, UUID: "new-user", SpeedLimit: 10}}
 	client.rules = []api.DetectRule{{ID: 1, Pattern: regexp.MustCompile(`blocked\.example`)}}
 	oldLimiter := rate.NewLimiter(10, 10)
 	service.users["old-user"] = userRecord{UID: 1}

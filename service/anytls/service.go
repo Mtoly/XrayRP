@@ -60,9 +60,9 @@ func New(apiClient PanelClient, cfg *controller.Config) *AnyTLSService {
 		logger:               logger,
 		rules:                rule.New(),
 		users:                make(map[string]userRecord),
-		traffic:              make(map[string]*userTraffic),
-		onlineIPs:            make(map[string]map[string]struct{}),
-		ipLastActive:         make(map[string]map[string]time.Time),
+		traffic:              make(map[int]*userTraffic),
+		onlineIPs:            make(map[int]map[string]struct{}),
+		ipLastActive:         make(map[int]map[string]time.Time),
 	}
 	serviceRuntime.initializeSnapshotSyncCoordinator()
 	return serviceRuntime
@@ -187,8 +187,11 @@ func (s *AnyTLSService) StartContext(parent context.Context) (err error) {
 	tag := fmt.Sprintf("%s_%s_%d_%d", nodeInfo.NodeType, s.config.ListenIP, nodeInfo.Port, nodeInfo.NodeID)
 	startAt := time.Now()
 
-	userInfo, err := api.GetUserListContext(ctx, s.apiClient)
+	userInfo, userCommit, err := api.GetUserListContextWithCommit(ctx, s.apiClient)
 	if err != nil {
+		return fail(err)
+	}
+	if err := service.ValidateUniqueUserUIDs(userInfo); err != nil {
 		return fail(err)
 	}
 
@@ -309,6 +312,9 @@ func (s *AnyTLSService) StartContext(parent context.Context) (err error) {
 	s.state = stateRunning
 	s.runtimeErr = nil
 	s.lifecycleMu.Unlock()
+	if userCommit != nil {
+		userCommit()
+	}
 	s.health.RecordSuccessfulSync(time.Now())
 	s.refreshCertificateExpiry()
 
@@ -443,12 +449,14 @@ func (s *AnyTLSService) CloseContext(parent context.Context) error {
 	admission := s.globalAdmission
 	s.globalAdmission = nil
 	s.users = make(map[string]userRecord)
-	s.traffic = make(map[string]*userTraffic)
-	s.onlineIPs = make(map[string]map[string]struct{})
-	s.ipLastActive = make(map[string]map[string]time.Time)
+	s.traffic = make(map[int]*userTraffic)
+	s.onlineIPs = make(map[int]map[string]struct{})
+	s.ipLastActive = make(map[int]map[string]time.Time)
 	s.connections = nil
 	s.authUsers = nil
-	s.rateLimiters = nil
+	s.rateSlots = nil
+	s.uidCredentials = nil
+	s.liveConns = nil
 	s.mu.Unlock()
 	s.lifecycleMu.Unlock()
 	// The runtime is fully stopped, so no new connection can acquire a lease.

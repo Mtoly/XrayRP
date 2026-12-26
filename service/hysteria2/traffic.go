@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/apernet/hysteria/core/v2/server"
+	log "github.com/sirupsen/logrus"
 	"golang.org/x/time/rate"
 
 	"github.com/Mtoly/XrayRP/api"
@@ -48,15 +49,43 @@ func (t *hyTrafficLogger) LogTraffic(id string, tx, rx uint64) bool {
 		}
 	}
 
+	// Revocation is keyed by UID, not by credential: a session stays admitted
+	// while its UID is present in the committed user list, even if the panel
+	// rotated the credential that opened it. This check runs before the user
+	// lookup because a removed user is already gone from the credential map.
+	if t.svc.committedUIDs != nil {
+		if session, exists := t.svc.sessions[id]; exists && session != nil {
+			if _, admitted := t.svc.committedUIDs[session.uid]; !admitted {
+				uid := session.uid
+				t.svc.mu.Unlock()
+				if t.svc.logger != nil {
+					t.svc.logger.WithField("uid", uid).Warn("Hysteria2 closing connection: user removed from committed user list")
+				}
+				return false
+			}
+		}
+	}
+
 	user, credential, ok := t.svc.userForIDLocked(id)
+	if !ok {
+		// A session whose credential left the user table (same-UID rotation)
+		// keeps metering and limiting under the current record for its UID.
+		if session := t.svc.sessions[id]; session != nil {
+			if current, exists := t.svc.uidCredentials[session.uid]; exists {
+				if record, known := t.svc.users[current]; known {
+					user, credential, ok = record, current, true
+				}
+			}
+		}
+	}
 	if !ok {
 		t.svc.mu.Unlock()
 		return true
 	}
-	counter, ok := t.svc.traffic[credential]
+	counter, ok := t.svc.traffic[user.UID]
 	if !ok || counter == nil {
 		counter = &userTraffic{}
-		t.svc.traffic[credential] = counter
+		t.svc.traffic[user.UID] = counter
 	}
 	counter.Upload = trafficstats.Add(counter.Upload, tx)
 	counter.Download = trafficstats.Add(counter.Download, rx)
@@ -131,9 +160,128 @@ func (h *Hysteria2Service) cleanupStaleOnlineIPsLocked(now time.Time) {
 	}
 }
 
-func (t *hyTrafficLogger) TraceStream(stream server.HyStream, stats *server.StreamStats) {}
+// TraceStream registers a live HTTP/3 stream so revocation can close it. A
+// stream opened on a session whose UID already left the committed user list is
+// closed immediately instead of being registered.
+func (t *hyTrafficLogger) TraceStream(stream server.HyStream, stats *server.StreamStats) {
+	if stream == nil || stats == nil {
+		return
+	}
 
-func (t *hyTrafficLogger) UntraceStream(stream server.HyStream) {}
+	t.svc.mu.Lock()
+	if t.svc.committedUIDs != nil {
+		if session, exists := t.svc.sessions[stats.AuthID]; exists && session != nil {
+			if _, admitted := t.svc.committedUIDs[session.uid]; !admitted {
+				uid := session.uid
+				sessionID := stats.AuthID
+				t.svc.mu.Unlock()
+				_ = stream.Close()
+				if t.svc.logger != nil {
+					t.svc.logger.WithFields(log.Fields{"uid": uid, "session": sessionID}).Warn("Hysteria2 closing stream: user removed from committed user list")
+				}
+				return
+			}
+		}
+	}
+	if t.svc.tracedStreams == nil {
+		t.svc.tracedStreams = make(map[server.HyStream]string)
+	}
+	t.svc.tracedStreams[stream] = stats.AuthID
+	t.svc.mu.Unlock()
+}
+
+// UntraceStream drops a closed stream from the registry.
+func (t *hyTrafficLogger) UntraceStream(stream server.HyStream) {
+	t.svc.mu.Lock()
+	delete(t.svc.tracedStreams, stream)
+	t.svc.mu.Unlock()
+}
+
+// buildUIDCredentials indexes each admitted UID to the credential key that
+// carries its current traffic counter and limiter. reconcileUsers inserts one
+// record under both the UUID and Passwd keys; LimiterKey selects the primary
+// key so rotated sessions meter against the record new sessions authenticate
+// with. Duplicate-UID rows resolve deterministically to the smallest key.
+func buildUIDCredentials(users map[string]userRecord) map[int]string {
+	index := make(map[int]string, len(users))
+	for credential, user := range users {
+		if credential == "" {
+			continue
+		}
+		key := user.LimiterKey
+		if key == "" {
+			key = credential
+		}
+		if current, ok := index[user.UID]; !ok || key < current {
+			index[user.UID] = key
+		}
+	}
+	return index
+}
+
+// applyCommittedUserRevocation records the UID set of a user list that was
+// successfully committed to the runtime and closes every traced stream whose
+// session UID is no longer admitted. It must run only after the list has been
+// committed; failed fetches and rollbacks never reach this point.
+//
+// The admitted set is derived from the committed list, so restoring a UID
+// clears its revocation on the next commit and idle sessions that survived
+// (no stream to close, no traffic callback yet) resume forwarding.
+func (h *Hysteria2Service) applyCommittedUserRevocation(users *[]api.UserInfo) {
+	if h == nil || users == nil {
+		return
+	}
+
+	admitted := make(map[int]struct{}, len(*users))
+	for _, user := range *users {
+		admitted[user.UID] = struct{}{}
+	}
+
+	type revokedSession struct {
+		sessionID string
+		uid       int
+		streams   int
+	}
+	var revoked []revokedSession
+	var closeStreams []server.HyStream
+
+	h.mu.Lock()
+	h.committedUIDs = admitted
+	for sessionID, session := range h.sessions {
+		if session == nil {
+			continue
+		}
+		if _, ok := admitted[session.uid]; ok {
+			continue
+		}
+		revoked = append(revoked, revokedSession{sessionID: sessionID, uid: session.uid})
+	}
+	if len(revoked) > 0 {
+		bySession := make(map[string]*revokedSession, len(revoked))
+		for i := range revoked {
+			bySession[revoked[i].sessionID] = &revoked[i]
+		}
+		for stream, sessionID := range h.tracedStreams {
+			entry, ok := bySession[sessionID]
+			if !ok {
+				continue
+			}
+			delete(h.tracedStreams, stream)
+			closeStreams = append(closeStreams, stream)
+			entry.streams++
+		}
+	}
+	h.mu.Unlock()
+
+	for _, stream := range closeStreams {
+		_ = stream.Close()
+	}
+	for _, entry := range revoked {
+		if h.logger != nil {
+			h.logger.WithFields(log.Fields{"uid": entry.uid, "streams": entry.streams}).Warn("Hysteria2 closing connection: user removed from committed user list")
+		}
+	}
+}
 
 // syncUsers syncs the internal user map from the panel provided user list.
 func (h *Hysteria2Service) syncUsers(userInfo *[]api.UserInfo) {
@@ -160,6 +308,7 @@ func (h *Hysteria2Service) syncUsersFor(userInfo *[]api.UserInfo, nodeInfo *api.
 		h.ipLastActive,
 		h.rateLimiters,
 	)
+	h.uidCredentials = buildUIDCredentials(h.users)
 	h.userGeneration++
 	admission := h.globalAdmission
 	limits := userDeviceLimits(h.users)
@@ -174,7 +323,7 @@ func (h *Hysteria2Service) syncUsersFor(userInfo *[]api.UserInfo, nodeInfo *api.
 func reconcileUsers(
 	userInfo *[]api.UserInfo,
 	nodeLimit uint64,
-	traffic map[string]*userTraffic,
+	traffic map[int]*userTraffic,
 	onlineIPs map[string]map[string]struct{},
 	ipLastActive map[string]map[string]time.Time,
 	rateLimiters map[string]*rate.Limiter,
@@ -196,6 +345,11 @@ func reconcileUsers(
 			DeviceLimit: u.DeviceLimit,
 			SpeedLimit:  u.SpeedLimit,
 			LimiterKey:  limiterKey,
+		}
+
+		// Pending traffic belongs to the UID; credentials remain auth keys.
+		if _, ok := traffic[rec.UID]; !ok {
+			traffic[rec.UID] = &userTraffic{}
 		}
 
 		limit := determineRate(nodeLimit, u.SpeedLimit)
@@ -228,9 +382,6 @@ func reconcileUsers(
 			if limiter != nil {
 				newRateLimiters[k] = limiter
 			}
-			if _, ok := traffic[k]; !ok {
-				traffic[k] = &userTraffic{}
-			}
 		}
 	}
 
@@ -251,7 +402,7 @@ func reconcileUsers(
 
 type candidateUserState struct {
 	users        map[string]userRecord
-	traffic      map[string]*userTraffic
+	traffic      map[int]*userTraffic
 	overLimit    map[string]bool
 	onlineIPs    map[string]map[string]struct{}
 	ipLastActive map[string]map[string]time.Time
@@ -297,8 +448,8 @@ func cloneUserRecords(source map[string]userRecord) map[string]userRecord {
 	return cloned
 }
 
-func cloneUserTraffic(source map[string]*userTraffic) map[string]*userTraffic {
-	cloned := make(map[string]*userTraffic, len(source))
+func cloneUserTraffic(source map[int]*userTraffic) map[int]*userTraffic {
+	cloned := make(map[int]*userTraffic, len(source))
 	for key, value := range source {
 		if value == nil {
 			cloned[key] = nil
@@ -418,23 +569,29 @@ func (h *Hysteria2Service) applyNodeRateLimitLocked(nodeLimit uint64) {
 // It returns a snapshot of the per-user traffic that was reported so that
 // callers can restore the counters if reporting fails, avoiding silent
 // loss of usage data.
-func (h *Hysteria2Service) collectUsage() ([]api.UserTraffic, []api.OnlineUser, map[string]userTraffic) {
+func (h *Hysteria2Service) collectUsage() ([]api.UserTraffic, []api.OnlineUser, map[int]userTraffic) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
 	// snapshot keeps a copy of the counters that are being reported in this
 	// cycle so that userMonitorContext can restore them on report failure.
-	snapshot := make(map[string]userTraffic)
+	snapshot := make(map[int]userTraffic)
 	var uts []api.UserTraffic
-	for uuid, t := range h.traffic {
-		user, ok := h.users[uuid]
+	for uid, t := range h.traffic {
+		// The counter survives while the UID is absent from the list; it is
+		// collected again after the UID returns, even with another credential.
+		credential, ok := h.uidCredentials[uid]
+		if !ok {
+			continue
+		}
+		user, ok := h.users[credential]
 		if !ok {
 			continue
 		}
 		if t.Upload == 0 && t.Download == 0 {
 			continue
 		}
-		snapshot[uuid] = userTraffic{
+		snapshot[uid] = userTraffic{
 			Upload:   t.Upload,
 			Download: t.Download,
 		}
@@ -483,7 +640,7 @@ func (h *Hysteria2Service) collectUsage() ([]api.UserTraffic, []api.OnlineUser, 
 // restoreTraffic merges a previously captured snapshot back into the
 // in-memory counters. This is used when ReportUserTraffic fails so that
 // the usage data can be retried in a later reporting cycle.
-func (h *Hysteria2Service) restoreTraffic(snapshot map[string]userTraffic) {
+func (h *Hysteria2Service) restoreTraffic(snapshot map[int]userTraffic) {
 	if len(snapshot) == 0 {
 		return
 	}
@@ -491,11 +648,11 @@ func (h *Hysteria2Service) restoreTraffic(snapshot map[string]userTraffic) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	for uuid, snap := range snapshot {
-		counter, ok := h.traffic[uuid]
+	for uid, snap := range snapshot {
+		counter, ok := h.traffic[uid]
 		if !ok || counter == nil {
 			counter = &userTraffic{}
-			h.traffic[uuid] = counter
+			h.traffic[uid] = counter
 		}
 		counter.Upload = trafficstats.Add(counter.Upload, uint64(snap.Upload))
 		counter.Download = trafficstats.Add(counter.Download, uint64(snap.Download))

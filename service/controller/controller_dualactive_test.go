@@ -126,7 +126,9 @@ func newLifecycleTestController(apiClient PanelClient, enableWS bool) *Controlle
 			runtime: syncApplyRuntimeHooks{
 				cleanupTag: func(*api.NodeInfo, string) error { return nil },
 				addTag:     func(*api.NodeInfo, string, *Config) error { return nil },
-				addUsers:   func(*[]api.UserInfo, *api.NodeInfo, string, *Config) error { return nil },
+				addUsers: func(users *[]api.UserInfo, _ *api.NodeInfo, _ string, _ *Config) (int, error) {
+					return len(*users), nil
+				},
 			},
 			limiter: syncApplyLimiterHooks{
 				addInbound:    func(string, uint64, *[]api.UserInfo, *limiter.GlobalDeviceLimitConfig) error { return nil },

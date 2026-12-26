@@ -84,16 +84,19 @@ func (c *Controller) StartContext(parent context.Context) error {
 		return fail(err)
 	}
 
-	userInfo, err := api.GetUserListContext(ctx, c.apiClient)
+	userInfo, userCommit, err := api.GetUserListContextWithCommit(ctx, c.apiClient)
 	if err != nil {
 		return fail(err)
 	}
 	if userInfo == nil {
 		return fail(errors.New("controller: panel returned nil user list"))
 	}
+	if err := validateUniqueUserUIDs(userInfo); err != nil {
+		return fail(err)
+	}
 	appliedUsers := cloneSlice(*userInfo)
 	userInfo = &appliedUsers
-	if err := hooks.runtime.addUsersForSnapshot(userInfo, newNodeSnapshot, tag, c.config); err != nil {
+	if _, err := hooks.runtime.addUsersForSnapshot(userInfo, newNodeSnapshot, tag, c.config); err != nil {
 		return fail(err)
 	}
 
@@ -166,6 +169,9 @@ func (c *Controller) StartContext(parent context.Context) error {
 	c.clientInfo = clientInfo
 	c.lifecycleMu.Unlock()
 	c.commitRuntimeStateWithUserOverlay(candidateState, overlay)
+	if userCommit != nil {
+		userCommit()
+	}
 	c.publishLifecycleRunning(ownership)
 	c.health.RecordSuccessfulSync(time.Now())
 	c.refreshCertificateExpiry()
