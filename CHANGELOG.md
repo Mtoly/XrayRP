@@ -2,6 +2,26 @@
 
 Notable user-facing, compatibility, security, performance, and operational changes are recorded here. Dates use `YYYY-MM-DD`. Internal test-only changes are included only when they alter the project's quality or release contract.
 
+## 0.9.21 - 2026-12-26
+
+### Fixed
+
+- Injected real release build identity (`tag`, `commit`, `build_time`, and `dirty=false`) into official Docker image builds so `XrayR version` inside published images reports the released version instead of `0.0.0-dev`, and added automated six-line version assertions to PR Docker validation ([#368](https://github.com/Mtoly/XrayRP/pull/368)).
+
+### Changed
+
+- Updated the Alpine Docker runtime base image from `3.24.4` to `3.25.1` and refreshed the digest-pinned Go `1.27.5-alpine` Docker builder image ([#366](https://github.com/Mtoly/XrayRP/pull/366), [#367](https://github.com/Mtoly/XrayRP/pull/367)).
+- Updated Go dependencies: `github.com/gogf/gf/v2` from `v2.10.4` to `v2.10.7`, `golang.org/x/net` from `v0.64.0` to `v0.65.0`, `golang.org/x/crypto` from `v0.60.0` to `v0.61.0`, and aligned indirect `golang.org/x/{sys,term,text}` and `go.yaml.in/yaml/v3` modules ([#350](https://github.com/Mtoly/XrayRP/pull/350), [#351](https://github.com/Mtoly/XrayRP/pull/351)).
+- Updated pinned GitHub Actions CodeQL steps (`init`, `autobuild`, `analyze`) from `v4.39.5` to `v4.39.7` ([#364](https://github.com/Mtoly/XrayRP/pull/364)).
+
+### Documentation
+
+- Backfilled the `0.9.20` changelog and documented managed vs. custom outbound revocation boundaries, duplicate UID rejection, and UID-keyed specialized traffic accounting in `CONTEXT.md` and `docs/xboard-newv2board.md` ([#368](https://github.com/Mtoly/XrayRP/pull/368)).
+
+### Upgrade notes
+
+- No YAML configuration, panel API, or application code change is included since [0.9.20](https://github.com/Mtoly/XrayRP/releases/tag/0.9.20). Docker users receive real `XrayR version` release identity and updated Alpine/Go base images; binary users only need to upgrade if they want the refreshed `gogf/gf/v2` and `golang.org/x/*` dependencies.
+
 ## 0.9.20 - 2026-12-17
 
 ### Fixed
