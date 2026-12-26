@@ -2,6 +2,23 @@
 
 Notable user-facing, compatibility, security, performance, and operational changes are recorded here. Dates use `YYYY-MM-DD`. Internal test-only changes are included only when they alter the project's quality or release contract.
 
+## 0.9.20 - 2026-12-17
+
+### Fixed
+
+- Closed active forwarding links on the ordinary Xray managed data path (`dataPathWrapper`) for users removed by a committed user-list sync without rebuilding the inbound or touching shared transports, while keeping established links open when a user's credential rotates under the same UID ([#357](https://github.com/Mtoly/XrayRP/pull/357), [#358](https://github.com/Mtoly/XrayRP/pull/358)).
+- Fixed ordinary Xray incremental user-add failure rollback to remove only the prefix of users actually added in that attempt and restore previously removed users ([#360](https://github.com/Mtoly/XrayRP/pull/360)).
+- Rejected panel user lists containing duplicate UIDs (including identical rows or `UID: 0`) as a whole at startup and on snapshot sync across ordinary Xray, AnyTLS, TUIC, and Hysteria2, leaving the previously applied user list, ETag, live connections, limits, and metering unchanged until a valid list arrives while keeping concurrent non-duplicate snapshot failures visible ([#360](https://github.com/Mtoly/XrayRP/pull/360), [#363](https://github.com/Mtoly/XrayRP/pull/363)). A single row carrying multiple credentials (AnyTLS or Hysteria2 `UUID`/`Passwd` aliases, or a TUIC `UUID`/`Password` pair) remains valid.
+- Added post-commit per-UID user revocation (including legal empty lists) for Hysteria2, TUIC, and AnyTLS while keeping established sessions alive across same-UID credential rotation. TUIC and AnyTLS also key effective speed-limit slots, local device quotas, and online-IP tracking by UID so all credentials of one user share one limit and quota ([#359](https://github.com/Mtoly/XrayRP/pull/359), [#361](https://github.com/Mtoly/XrayRP/pull/361), [#362](https://github.com/Mtoly/XrayRP/pull/362)).
+- Keyed pending traffic counters and failed-report restoration snapshots by UID in AnyTLS, TUIC, and Hysteria2 so usage survives same-UID credential rotation and interleaved report retries, aggregates dual-credential traffic for one UID into a single report entry per cycle, and remains preserved in memory while a UID is temporarily absent ([#365](https://github.com/Mtoly/XrayRP/pull/365)).
+
+### Upgrade notes
+
+- No YAML configuration, panel API, or dependency change is required.
+- **Managed vs. custom outbound revocation boundary**: On ordinary Xray nodes, proactive closing of *existing* connections for removed users applies only to traffic forwarded through the node's managed data path (`dataPathWrapper`). Existing connections routed directly to a custom outbound (`OutboundConfigPath`) are not proactively closed on revocation, whereas *new* connections from removed users are still rejected at inbound authentication. See [Route and outbound compatibility](docs/xboard-newv2board.md#route-and-outbound-compatibility).
+- **Duplicate UIDs**: Panel user lists with two or more rows sharing a UID are rejected as a whole and retried on subsequent polls rather than partially applied.
+- **Traffic accounting boundaries**: Pending traffic is not flushed on graceful shutdown or crash, usage for a UID that stays absent is not reported while absent, and HTTP traffic reporting remains non-idempotent across transport or cross-cycle retries. See [User synchronization, revocation, and traffic accounting](docs/xboard-newv2board.md#user-synchronization-revocation-and-traffic-accounting).
+
 ## 0.9.19
 
 ### Fixed
